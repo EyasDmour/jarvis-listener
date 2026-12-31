@@ -9,8 +9,19 @@ export function buildSlashCommands(manifest:ProjectsManifest):GuildCommand[] {
   const choices = Object.keys(manifest.projects).map(slug => ({name:slug,value:slug}));
   const join = new SlashCommandBuilder().setName("join").setDescription("Invite Jarvis to your voice channel")
     .addStringOption(option => option.setName("project").setDescription("Project for this meeting").addChoices(...choices));
-  const voice = new SlashCommandBuilder().setName("jarvis-voice").setDescription("Toggle or set Jarvis voice playback in VC")
-    .addBooleanOption(option => option.setName("enabled").setDescription("Turn voice output on or off (omit to toggle)"));
+  const voice = new SlashCommandBuilder()
+    .setName("jarvis-voice")
+    .setDescription("Toggle between Jarvis voices (Gigi / Giga Chad) or mute/unmute VC audio")
+    .addStringOption(option =>
+      option
+        .setName("preset")
+        .setDescription("Voice persona (omit both options to toggle Gigi <-> Giga Chad)")
+        .addChoices(
+          { name: "Gigi (cute & emotive)", value: "gigi" },
+          { name: "Giga Chad (deep monotone)", value: "gigachad" },
+        ),
+    )
+    .addBooleanOption(option => option.setName("enabled").setDescription("Turn voice output on or off"));
   const stt = new SlashCommandBuilder().setName("jarvis-stt").setDescription("Switch Hey Jarvis command transcription between local Parakeet and ElevenLabs")
     .addStringOption(option => option.setName("mode").setDescription("STT backend for Hey Jarvis commands (omit to toggle)")
       .addChoices(

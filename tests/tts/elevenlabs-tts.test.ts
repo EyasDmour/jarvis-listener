@@ -91,4 +91,44 @@ describe("ElevenLabs streaming TTS", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("switches to gigachad preset with deep monotone voice, stability 1.0, and strips emotive tags", async () => {
+    vi.stubEnv("ELEVENLABS_API_KEY", "test-key");
+    let capturedUrl = "";
+    let capturedBody: { text?: string; voice_settings?: { stability?: number } } = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        capturedUrl = url;
+        capturedBody = JSON.parse(String(init?.body ?? "{}"));
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(new Uint8Array(16));
+            c.close();
+          },
+        });
+        return new Response(body, { status: 200 });
+      }),
+    );
+
+    try {
+      const tts = new ElevenLabsStreamingTts({ voiceId: "n7Wi4g1bhpw4Bs8HK5ph", modelId: "eleven_v3" });
+      await tts.start();
+      expect(tts.getVoicePreset()).toBe("gigi");
+      expect(tts.setVoicePreset("gigachad")).toBe("gigachad");
+
+      await tts.speak("[giggles] Yes! I agree!!", undefined, async (stream: Readable) => {
+        for await (const _chunk of stream) {
+          /* drain */
+        }
+      });
+
+      expect(capturedUrl).toContain("/v1/text-to-speech/dT6sKgPdhCdttFiM2eHs/stream");
+      expect(capturedBody.voice_settings?.stability).toBe(1);
+      expect(capturedBody.text).toBe("Yes. I agree.");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 });

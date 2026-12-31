@@ -1,5 +1,7 @@
 import type { VoiceConnection } from "@discordjs/voice";
 
+export type VoicePresetName = "gigi" | "gigachad";
+
 export type TtsSpeakResult = {
   spoken: boolean;
   synthMs: number;
@@ -12,6 +14,8 @@ export interface TtsOutput {
   start(): Promise<{ available: boolean; reason?: string }>;
   attach(connection: VoiceConnection): void;
   speak(text: string, memberNames?: Map<string, string>): Promise<TtsSpeakResult>;
+  setVoicePreset?(preset: VoicePresetName): VoicePresetName;
+  getVoicePreset?(): VoicePresetName;
   stopSpeaking(): void;
   close(): Promise<void>;
 }

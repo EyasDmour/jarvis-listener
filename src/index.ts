@@ -12,6 +12,8 @@ import { loadEnvConfig, type AppConfig } from "./config/env.js";
 import { getProjectProfile, loadProjectsManifest, type ProjectsManifest } from "./config/projects.js";
 import { hasJarvisAccess, isOwner } from "./discord/auth.js";
 import { VoiceSessionController } from "./discord/voice-session.js";
+import { VOICE_PRESETS } from "./tts/elevenlabs.js";
+import type { VoicePresetName } from "./tts/types.js";
 
 export function configureClient(client: Client, cfg: AppConfig, manifest: ProjectsManifest) {
   let session: VoiceSessionController | undefined;
@@ -69,14 +71,38 @@ export function configureClient(client: Client, cfg: AppConfig, manifest: Projec
             s.passiveChunks + " chunks via " + s.passiveProvider,
             s.commandsHandled + " commands via " + s.commandProvider,
             s.wakeWord ? "Local wake enabled" : "Transcript wake only",
-            s.voiceEnabled && s.tts ? "Voice ON" : "Voice OFF",
+            s.voiceEnabled && s.tts ? "Voice ON (" + VOICE_PRESETS[s.voicePreset].label + ")" : "Voice OFF",
           ].join(" · "),
         );
       }
       case "jarvis-voice": {
-        const arg = i.options.getBoolean("enabled") ?? undefined;
-        const on = await session.setVoiceEnabled(arg);
-        return i.editReply(on ? "Jarvis voice output enabled." : "Jarvis voice output muted (text replies still active).");
+        const presetArg = (i.options.getString("preset") as VoicePresetName | null) ?? undefined;
+        const enabledArg = i.options.getBoolean("enabled") ?? undefined;
+        if (presetArg !== undefined) {
+          const preset = session.setVoicePreset(presetArg);
+          const on = enabledArg !== undefined ? await session.setVoiceEnabled(enabledArg) : await session.setVoiceEnabled(true);
+          return i.editReply(
+            on
+              ? `Jarvis voice switched to **${VOICE_PRESETS[preset].label}**.`
+              : `Jarvis voice preset set to **${VOICE_PRESETS[preset].label}** (currently muted).`,
+          );
+        }
+        if (enabledArg !== undefined) {
+          const on = await session.setVoiceEnabled(enabledArg);
+          const preset = session.getStatus().voicePreset;
+          return i.editReply(
+            on
+              ? `Jarvis voice output enabled (**${VOICE_PRESETS[preset].label}**).`
+              : "Jarvis voice output muted (text replies still active).",
+          );
+        }
+        const preset = session.setVoicePreset();
+        const on = await session.setVoiceEnabled(true);
+        return i.editReply(
+          on
+            ? `Jarvis voice toggled to **${VOICE_PRESETS[preset].label}**.`
+            : `Jarvis voice preset set to **${VOICE_PRESETS[preset].label}** (TTS unavailable).`,
+        );
       }
       case "jarvis-stt": {
         const arg = (i.options.getString("mode") as "local" | "elevenlabs" | null) ?? undefined;

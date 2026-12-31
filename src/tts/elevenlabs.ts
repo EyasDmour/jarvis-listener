@@ -8,7 +8,37 @@ import {
   type AudioPlayer,
   type VoiceConnection,
 } from "@discordjs/voice";
-import type { TtsOutput, TtsSpeakResult } from "./types.js";
+import type { TtsOutput, TtsSpeakResult, VoicePresetName } from "./types.js";
+
+export type VoicePresetConfig = {
+  name: VoicePresetName;
+  label: string;
+  voiceId: string;
+  stability: number;
+  similarityBoost: number;
+  monotone: boolean;
+};
+
+export const VOICE_PRESETS: Record<VoicePresetName, VoicePresetConfig> = {
+  gigi: {
+    name: "gigi",
+    label: "Gigi (cute & emotive)",
+    voiceId: "n7Wi4g1bhpw4Bs8HK5ph",
+    stability: 0.5,
+    similarityBoost: 0.78,
+    monotone: false,
+  },
+  gigachad: {
+    name: "gigachad",
+    label: "Giga Chad (deep monotone)",
+    voiceId: "dT6sKgPdhCdttFiM2eHs", // Russell — commanding low bass monotone
+    stability: 1.0,
+    similarityBoost: 0.88,
+    monotone: true,
+  },
+};
+
+const MONOTONE_TAG_RE = /\s*\[[^\]]{1,32}\]\s*/g;
 
 /**
  * Streaming 24 kHz mono s16le PCM -> 48 kHz stereo s16le PCM upsampler.
@@ -66,23 +96,29 @@ export class Pcm24kMonoTo48kStereo extends Transform {
   }
 }
 
-export function cleanForElevenLabsTts(text: string, memberNames?: Map<string, string>): string {
-  return text
+export function cleanForElevenLabsTts(
+  text: string,
+  memberNames?: Map<string, string>,
+  monotone = false,
+): string {
+  let out = text
     .replace(/```[\s\S]*?```/g, " ")
     .replace(/<@!?(\d+)>/g, (_, id: string) => memberNames?.get(id) ?? "")
     .replace(/<@&\d+>/g, "team")
     .replace(/<#\d+>/g, "channel")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
     .replace(/https?:\/\/\S+/g, " ")
-    .replace(/[*_`~>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 800);
+    .replace(/[*_`~>]/g, "");
+  if (monotone) {
+    out = out.replace(MONOTONE_TAG_RE, " ").replace(/!+/g, ".");
+  }
+  return out.replace(/\s+/g, " ").trim().slice(0, 800);
 }
 
 type ElevenLabsTtsOptions = {
   voiceId: string;
   modelId?: string;
+  preset?: VoicePresetName;
 };
 
 export class ElevenLabsStreamingTts implements TtsOutput {
@@ -92,9 +128,30 @@ export class ElevenLabsStreamingTts implements TtsOutput {
   private activeAbort?: AbortController;
   private stopPlayback?: () => void;
   private modelId: string;
+  private preset: VoicePresetName;
+  private customVoiceId: string;
 
   constructor(private opts: ElevenLabsTtsOptions) {
     this.modelId = opts.modelId ?? "eleven_v3";
+    this.customVoiceId = opts.voiceId;
+    this.preset =
+      opts.preset ??
+      (opts.voiceId === VOICE_PRESETS.gigachad.voiceId ? "gigachad" : "gigi");
+  }
+
+  getVoicePreset(): VoicePresetName {
+    return this.preset;
+  }
+
+  setVoicePreset(preset: VoicePresetName): VoicePresetName {
+    this.preset = preset;
+    this.customVoiceId = VOICE_PRESETS[preset].voiceId;
+    return this.preset;
+  }
+
+  private activePresetConfig(): VoicePresetConfig {
+    const base = VOICE_PRESETS[this.preset];
+    return { ...base, voiceId: this.customVoiceId || base.voiceId };
   }
 
   async start(): Promise<{ available: boolean; reason?: string }> {
@@ -123,7 +180,8 @@ export class ElevenLabsStreamingTts implements TtsOutput {
   ): Promise<TtsSpeakResult> {
     const key = process.env.ELEVENLABS_API_KEY?.trim();
     if (!this.available || !key) return { spoken: false, synthMs: 0, durationMs: 0 };
-    const cleaned = cleanForElevenLabsTts(text, memberNames);
+    const presetCfg = this.activePresetConfig();
+    const cleaned = cleanForElevenLabsTts(text, memberNames, presetCfg.monotone);
     if (!cleaned) return { spoken: false, synthMs: 0, durationMs: 0 };
 
     this.stopSpeaking();
@@ -134,7 +192,7 @@ export class ElevenLabsStreamingTts implements TtsOutput {
         this.modelId === "eleven_v3"
           ? "output_format=pcm_24000"
           : "output_format=pcm_24000&optimize_streaming_latency=3";
-      const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.opts.voiceId)}/stream?${qs}`;
+      const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(presetCfg.voiceId)}/stream?${qs}`;
       const res = await fetch(url, {
         method: "POST",
         signal: ac.signal,
@@ -147,8 +205,8 @@ export class ElevenLabsStreamingTts implements TtsOutput {
           text: cleaned,
           model_id: this.modelId,
           voice_settings: {
-            stability: 0.5,
-            similarity_boost: 0.78,
+            stability: presetCfg.stability,
+            similarity_boost: presetCfg.similarityBoost,
           },
         }),
       });

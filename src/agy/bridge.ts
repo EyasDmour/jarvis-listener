@@ -44,6 +44,7 @@ export type Turn = {
   content:string; speakerId?:string; isOwner?:boolean;
   inFollowUp?:boolean;
   isSpeakingNow?:boolean;
+  voicePreset?:"gigi" | "gigachad";
   approvedActionToken?:SessionPolicy["approvedActionToken"];
   audioPath?:string;
   discordContext?:DiscordContext;
@@ -66,7 +67,7 @@ const instructions = [
   "Return exactly one JSON object {kind,replyInChat,spokenReply,topicKey,kbBullet,pendingApproval,keepListening,interruptAudio}. No Markdown fences.",
   "kind is answer, mistake_flag, approval_needed or noop. Use null for unused fields. Keep replies punchy (1-3 lines) in the speaker's language.",
   "replyInChat MUST be clean plain Discord text with ZERO bracketed emotion/stage tags (never write [sighs], [giggles], etc. in replyInChat).",
-  "spokenReply is the lively voice version for ElevenLabs v3 TTS: use natural pauses (...), breaths, and inline audio tags like [sighs], [breathes], [giggles], [laughs], [excited], [bored], [whispers], [gasps], [sarcastic], or [amused] whenever the mood fits — e.g. a bored sigh for obvious/repetitive questions, an excited gasp or giggle for fun news or banter, playful teasing, or a soft pause before a punchline.",
+  "spokenReply is the voice version for ElevenLabs v3 TTS. When voicePreset is 'gigi', use natural pauses (...), breaths, and inline audio tags like [sighs], [breathes], [giggles], [laughs], [excited], [bored], [whispers], [gasps], [sarcastic], or [amused] whenever the mood fits. When voicePreset is 'gigachad', write short, deadpan, ultra-stoic monotone sentences with periods (no exclamation marks, no giggles or emotion tags).",
   "interruptAudio (boolean, default false): if isSpeakingNow is true, set interruptAudio:true ONLY when the speaker is explicitly interrupting, telling you to stop/shut up, or asking something urgent that should cut off your current voice playback; otherwise set false so your current sentence finishes cleanly.",
   "keepListening (boolean): always set false (follow-up listening is disabled; every command requires the wake word).",
   "Be lively, playful, and willing to engage with casual, silly, or random remarks directed at you — do not hold back with unnecessary noops on COMMAND turns! Even on TRANSCRIPT_CHUNK, feel free to chime in with a quick, witty 1-line answer (kind:'answer') when someone mentions you, says something funny worth reacting to, or asks an open question, in addition to catching real contradictions with locked decisions (kind:'mistake_flag', stable topicKey). Still keep kbBullet and MEETING_END notes strictly serious and work-focused (never log banter into the KB).",
@@ -252,6 +253,7 @@ export class AgyBridge {
     const prompt = instructions + "\n" + JSON.stringify({project:this.project,discordContext:turn.discordContext,
       summary:this.summary, type:turn.type, speakerId:policy.turnSpeakerId, isOwner:policy.isOwnerTurn,
       inFollowUp:Boolean(turn.inFollowUp), isSpeakingNow:Boolean(turn.isSpeakingNow),
+      voicePreset:turn.voicePreset ?? "gigi",
       approved:policy.approvedActionToken, audioPath:turn.audioPath, content:turn.content});
     try {
       const result = await this.request(prompt);

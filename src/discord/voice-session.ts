@@ -21,8 +21,8 @@ import { writeTools } from "../guardrails/policy.js";
 import { audioPrefix } from "../stt/agy-direct.js";
 import { SttRouter } from "../stt/router.js";
 import type { StreamingSttSession, SttResult } from "../stt/types.js";
-import { ElevenLabsStreamingTts } from "../tts/elevenlabs.js";
-import type { TtsOutput } from "../tts/types.js";
+import { ElevenLabsStreamingTts, VOICE_PRESETS } from "../tts/elevenlabs.js";
+import type { TtsOutput, VoicePresetName } from "../tts/types.js";
 import { detectArabicWakeCommand, hasJarvisAccess, isOwner } from "./auth.js";
 
 type TestPorts = {
@@ -121,6 +121,7 @@ export class VoiceSessionController {
   private wake = new WakeWordDetector();
   private tts?: TtsOutput;
   private voiceEnabled: boolean;
+  private voicePreset: VoicePresetName;
   private speakQueue = Promise.resolve();
   private router: SttRouter;
   private bridge: AgyBridge;
@@ -150,8 +151,13 @@ export class VoiceSessionController {
     this.cooldown = new MistakeCooldown(test?.cooldownMs);
     this.router = SttRouter.fromConfig(cfg);
     this.voiceEnabled = cfg.ttsEnabled;
+    this.voicePreset = cfg.elevenLabsVoiceId === VOICE_PRESETS.gigachad.voiceId ? "gigachad" : "gigi";
     if (!test) {
-      this.tts = new ElevenLabsStreamingTts({ voiceId: cfg.elevenLabsVoiceId, modelId: cfg.elevenLabsTtsModel });
+      this.tts = new ElevenLabsStreamingTts({
+        voiceId: cfg.elevenLabsVoiceId,
+        modelId: cfg.elevenLabsTtsModel,
+        preset: this.voicePreset,
+      });
     }
     this.bridge = new AgyBridge({
       model: cfg.agyModel,
@@ -184,7 +190,15 @@ export class VoiceSessionController {
       wakeWord: this.wake.available,
       tts: this.tts?.available ?? false,
       voiceEnabled: this.voiceEnabled,
+      voicePreset: this.voicePreset,
     };
+  }
+
+  setVoicePreset(preset?: VoicePresetName): VoicePresetName {
+    const next: VoicePresetName = preset ?? (this.voicePreset === "gigi" ? "gigachad" : "gigi");
+    this.voicePreset = next;
+    this.tts?.setVoicePreset?.(next);
+    return next;
   }
 
   setCommandSttMode(mode?: "local" | "elevenlabs"): SttProviderName {
@@ -632,7 +646,7 @@ export class VoiceSessionController {
   }
 
   private async send(turn: Turn): Promise<JarvisDecision> {
-    const withState = { ...turn, isSpeakingNow: Boolean(this.tts?.speaking) };
+    const withState = { ...turn, isSpeakingNow: Boolean(this.tts?.speaking), voicePreset: this.voicePreset };
     const enriched = this.channel ? { ...withState, discordContext: this.discordContext() } : withState;
     if (this.test) return this.test.agy?.sendTurn(enriched) ?? { kind: "noop", replyInChat: null };
     return this.bridge.sendTurn(enriched);
