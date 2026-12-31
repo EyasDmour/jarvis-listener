@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { VoiceChannel } from "discord.js";
 import {
   EndBehaviorType,
@@ -38,8 +39,25 @@ type Capture = {
   stream: StreamingSttSession;
   silence: NodeJS.Timeout;
   cap: NodeJS.Timeout;
+  hasSpeech: boolean;
+  triggeredAtMs: number;
+  wakeScore?: number;
+  captureEndedAtMs?: number;
 };
 type Approval = NonNullable<JarvisDecision["pendingApproval"]> & { expiresAtMs: number };
+
+const SPEECH_RMS_THRESHOLD = 400;
+
+export function frameRms(pcm: Buffer) {
+  const samples = Math.floor(pcm.length / 2);
+  if (samples === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples * 2; i += 2) {
+    const s = pcm.readInt16LE(i);
+    sumSq += s * s;
+  }
+  return Math.sqrt(sumSq / samples);
+}
 
 // Three stereo samples (12 bytes) become one mono sample (2 bytes).
 export function downsample(stereo: Buffer) {
@@ -178,7 +196,7 @@ export class VoiceSessionController {
     this.project = { ...project, allowedDiscordChannels: [...allowed] };
     this.channel = channel;
     try {
-      this.wake.on("trigger", ({ userId }) => this.background(this.handleWakeTrigger(userId)));
+      this.wake.on("trigger", ({ userId, score }) => this.background(this.handleWakeTrigger(userId, score)));
       this.wake.on("unavailable", () => {
         if (!this.closing) console.warn("Using transcript wake detection.");
       });
@@ -209,7 +227,9 @@ export class VoiceSessionController {
       const speaking = connection.receiver.speaking;
       speaking.on("start", (id) => this.subscribe(connection, id));
       speaking.on("end", (id) => {
-        if (this.capture?.id === id) this.capture.silence.refresh();
+        if (this.capture?.id === id && this.capture.hasSpeech) {
+          this.resetSilenceTimer(this.capture, this.cfg.commandSpeakingEndMs);
+        }
       });
       for (const id of speaking.users.keys()) this.subscribe(connection, id);
       this.timer = setInterval(() => {
@@ -263,9 +283,32 @@ export class VoiceSessionController {
         return;
       }
       this.capture.stream.writePcm(pcm);
-      if (pcm.some((_, i) => i % 2 === 0 && Math.abs(pcm.readInt16LE(i)) > 300))
-        this.capture.silence.refresh();
+      if (frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
+        this.capture.hasSpeech = true;
+        this.resetSilenceTimer(this.capture, this.cfg.commandSilenceMs);
+      }
     } else if (speaker.hasJarvisAccess && this.allowed(id)) this.wake.feedSpeakerPcm(id, pcm);
+  }
+
+  private resetSilenceTimer(active: Capture, ms: number) {
+    clearTimeout(active.silence);
+    active.silence = setTimeout(() => this.finishCapture(), ms);
+  }
+
+  private logMetric(metric: Record<string, unknown>, consoleLine: string) {
+    if (this.test) return;
+    console.log(consoleLine);
+    try {
+      const dir = path.resolve("runtime");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.appendFileSync(
+        path.join(dir, "metrics.jsonl"),
+        JSON.stringify({ ts: new Date().toISOString(), ...metric }) + "\n",
+        { mode: 0o600 },
+      );
+    } catch {
+      /* non-fatal metrics write */
+    }
   }
 
   private mixFrame() {
@@ -280,18 +323,25 @@ export class VoiceSessionController {
     this.background(this.handlePassiveFlush(chunk.flushWavPath, formatTimeline(chunk.spans), chunk.spans));
   }
 
-  async handleWakeTrigger(userId: string) {
+  async handleWakeTrigger(userId: string, wakeScore?: number) {
     if (this.closing || this.capture || !this.allowed(userId)) return;
     const stream = this.test ? this.test.openCommandStream?.() : this.router.openCommandStream();
     if (!stream) return;
     this.mixer.setCommandIsolatedSpeaker(userId);
+    const now = Date.now();
     this.capture = {
       id: userId,
       stream,
-      silence: setTimeout(() => this.finishCapture(), 1800),
+      silence: setTimeout(() => this.finishCapture(), this.cfg.commandInitialSilenceMs),
       cap: setTimeout(() => this.finishCapture(), 30000),
+      hasSpeech: false,
+      triggeredAtMs: now,
+      wakeScore,
     };
-    stream.writePcm(this.mixer.getSpeakerPreRoll(userId, 500));
+    if (this.cfg.commandPrerollMs > 0) {
+      const preRoll = this.mixer.getSpeakerPreRoll(userId, this.cfg.commandPrerollMs);
+      if (preRoll.length > 0) stream.writePcm(preRoll);
+    }
   }
 
   private finishCapture(cancel = false) {
@@ -305,6 +355,7 @@ export class VoiceSessionController {
       active.stream.abort();
       return;
     }
+    active.captureEndedAtMs = Date.now();
     this.background(this.transcribeCommand(active));
   }
 
@@ -320,7 +371,9 @@ export class VoiceSessionController {
   }
 
   private async transcribeCommand(active: Capture) {
+    const sttWaitStart = Date.now();
     const result = await active.stream.end();
+    const sttAfterSilenceMs = Date.now() - sttWaitStart;
     const file = result.provider === "agy-direct" ? result.text.slice(audioPrefix.length) : undefined;
     try {
       if (this.allowed(active.id) && result.text.trim()) {
@@ -329,7 +382,29 @@ export class VoiceSessionController {
             if (until <= Date.now()) this.fastRequests.delete(key);
           this.fastRequests.set(this.requestKey(active.id, result.text), Date.now() + 150000);
         }
-        await this.command(active.id, file ? "Transcribe and answer the spoken request." : result.text, file);
+        const meta = await this.command(
+          active.id,
+          file ? "Transcribe and answer the spoken request." : result.text,
+          file,
+        );
+        const captureMs = (active.captureEndedAtMs ?? sttWaitStart) - active.triggeredAtMs;
+        const totalAfterSilenceMs = Date.now() - (active.captureEndedAtMs ?? sttWaitStart);
+        this.logMetric(
+          {
+            lane: "command",
+            wakeScore: active.wakeScore ?? null,
+            captureMs,
+            sttProvider: result.provider,
+            sttStreamMs: result.latencyMs,
+            sttAfterSilenceMs,
+            agyMs: meta.agyMs,
+            postMs: meta.postMs,
+            totalAfterSilenceMs,
+            kind: meta.kind,
+            transcript: file ? "[agy-direct-audio]" : result.text,
+          },
+          `[Jarvis CMD] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
+        );
       }
     } finally {
       if (file) fs.rmSync(file, { force: true });
@@ -359,17 +434,35 @@ export class VoiceSessionController {
         }
         await this.command(wake.id, wake.request);
       } else {
+        const agyStart = Date.now();
         const d = await this.send({
           type: "TRANSCRIPT_CHUNK",
           content: JSON.stringify({ timeline, text: direct ? "" : result.text }),
           audioPath: direct ? file : undefined,
         });
+        const agyMs = Date.now() - agyStart;
+        let postMs = 0;
         if (
           d.kind === "mistake_flag" &&
           d.replyInChat &&
           this.cooldown.shouldAllow(d.topicKey || d.replyInChat)
-        )
+        ) {
+          const postStart = Date.now();
           await this.post(d.replyInChat);
+          postMs = Date.now() - postStart;
+        }
+        this.logMetric(
+          {
+            lane: "passive",
+            sttProvider: result.provider,
+            sttMs: result.latencyMs,
+            agyMs,
+            postMs,
+            kind: d.kind,
+            chars: result.text.length,
+          },
+          `[Jarvis PASSIVE] stt=${result.latencyMs}ms (${result.provider}) agy=${agyMs}ms post=${postMs}ms chars=${result.text.length} -> ${d.kind}`,
+        );
       }
     } finally {
       this.removeFile(file);
@@ -398,6 +491,7 @@ export class VoiceSessionController {
 
   private async command(id: string, content: string, audioPath?: string) {
     this.commandsHandled++;
+    const agyStart = Date.now();
     const d = await this.send({
       type: "COMMAND",
       speakerId: id,
@@ -405,6 +499,8 @@ export class VoiceSessionController {
       content,
       audioPath,
     });
+    const agyMs = Date.now() - agyStart;
+    let postMs = 0;
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
       const channels = this.project?.allowedDiscordChannels ?? this.test?.allowedDiscordChannels ?? [];
@@ -414,12 +510,15 @@ export class VoiceSessionController {
         !writeTools.has(action.tool) ||
         action.args?.channel_id !== action.target
       ) {
+        const pStart = Date.now();
         await this.post("I couldn't authorize that action.");
-        return;
+        postMs = Date.now() - pStart;
+        return { kind: d.kind, agyMs, postMs };
       }
-      if (this.pending && this.pending.expiresAtMs > Date.now()) return;
+      if (this.pending && this.pending.expiresAtMs > Date.now()) return { kind: d.kind, agyMs, postMs };
       const preview = JSON.stringify(action.args);
-      if (preview.length > 1500) return;
+      if (preview.length > 1500) return { kind: d.kind, agyMs, postMs };
+      const pStart = Date.now();
       await this.post(
         "Owner approval needed within two minutes for " +
           action.tool +
@@ -427,8 +526,14 @@ export class VoiceSessionController {
           preview +
           "\nUse /jarvis-approve.",
       );
+      postMs = Date.now() - pStart;
       this.pending = { ...action, expiresAtMs: Date.now() + 120000 };
-    } else if (d.kind === "answer" && d.replyInChat) await this.post(d.replyInChat);
+    } else if (d.kind === "answer" && d.replyInChat) {
+      const pStart = Date.now();
+      await this.post(d.replyInChat);
+      postMs = Date.now() - pStart;
+    }
+    return { kind: d.kind, agyMs, postMs };
   }
 
   async approvePendingAction(actorUserId: string) {

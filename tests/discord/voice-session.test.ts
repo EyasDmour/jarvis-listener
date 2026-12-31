@@ -377,3 +377,36 @@ it("does not replay a fast command through the transcript fallback after a detec
   expect(sendTurn.mock.calls.filter(([t]) => t.type === "COMMAND")).toHaveLength(1);
   await ctrl.stop();
 });
+
+it("trims pre-roll to ~40ms so prior wake-word audio does not leak and cuts at 800ms after speech", async () => {
+  vi.useFakeTimers();
+  const writePcm = vi.fn();
+  const end = vi.fn(async () => ({
+    provider: "voxtype-parakeet" as const,
+    text: "can you hear me",
+    latencyMs: 50,
+  }));
+  const sendTurn = vi.fn(async (_t: Turn) => answer);
+  const postChat = vi.fn(async () => {});
+  const ctrl = VoiceSessionController.createForTest({
+    speakerAccessLookup: (id) => id === "1",
+    postChat,
+    openCommandStream: () => ({ writePcm, end, abort: vi.fn() }),
+    agy: { sendTurn },
+  });
+  // Push 200ms of older audio (e.g. tail of "Jarvis")
+  for (let i = 0; i < 10; i++) ctrl.ingestPcm(auth, tone);
+  await ctrl.handleWakeTrigger("1");
+  const preRollBytes = writePcm.mock.calls[0][0].length;
+  expect(preRollBytes).toBeLessThanOrEqual(40 * 32); // <= 40ms at 16kHz s16le (32 bytes/ms)
+
+  // Speak command frame, then feed quiet background hiss (amp 200, below RMS threshold)
+  ctrl.ingestPcm(auth, tone);
+  const hiss = Buffer.alloc(640);
+  for (let i = 0; i < hiss.length; i += 2) hiss.writeInt16LE(i % 4 === 0 ? 200 : -200, i);
+  await vi.advanceTimersByTimeAsync(400);
+  ctrl.ingestPcm(auth, hiss);
+  await vi.advanceTimersByTimeAsync(450); // total 850ms since speech -> must have cut already
+  expect(end).toHaveBeenCalledOnce();
+  await ctrl.stop();
+});
