@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "deny": [
+      "command(*)",
+      "mcp(unityMCP/*)",
+      "mcp(elevenlabs/*)",
+      "mcp(discord/discord_ban_member)",
+      "mcp(discord/discord_kick_member)",
+      "mcp(discord/discord_timeout_member)",
+      "mcp(discord/discord_delete_message)",
+      "mcp(discord/discord_delete_channel)",
+      "mcp(discord/discord_delete_role)",
+      "mcp(discord/discord_edit_role)",
+      "mcp(discord/discord_add_role)",
+      "mcp(discord/discord_remove_role)",
+      "mcp(discord/discord_send_dm)",
+      "mcp(discord/discord_edit_channel)",
+      "mcp(discord/discord_set_channel_permission)",
+      "mcp(discord/discord_set_role_permission)",
+      "mcp(discord/discord_edit_message)",
+      "mcp(discord/discord_delete_thread)",
+      "mcp(discord/discord_create_role)",
+      "mcp(discord/discord_create_channel)"
+    ]
+  }
+}
