@@ -1,6 +1,6 @@
 import type { VoiceConnection } from "@discordjs/voice";
 
-export type VoicePresetName = "gigi" | "gigachad";
+export type VoicePresetName = "gigi" | "gigachad" | "jarvis" | "arabic" | "cowboy" | "diva";
 
 export type TtsSpeakResult = {
   spoken: boolean;

@@ -11,14 +11,18 @@ export function buildSlashCommands(manifest:ProjectsManifest):GuildCommand[] {
     .addStringOption(option => option.setName("project").setDescription("Project for this meeting").addChoices(...choices));
   const voice = new SlashCommandBuilder()
     .setName("jarvis-voice")
-    .setDescription("Toggle between Jarvis voices (Gigi / Giga Chad) or mute/unmute VC audio")
+    .setDescription("Switch Jarvis voice persona or mute/unmute VC audio")
     .addStringOption(option =>
       option
         .setName("preset")
-        .setDescription("Voice persona (omit both options to toggle Gigi <-> Giga Chad)")
+        .setDescription("Voice persona (omit both options to cycle to the next voice)")
         .addChoices(
           { name: "Gigi (cute & emotive)", value: "gigi" },
           { name: "Giga Chad (deep monotone)", value: "gigachad" },
+          { name: "Jarvis (posh British butler)", value: "jarvis" },
+          { name: "Arabic (Jordanian baritone)", value: "arabic" },
+          { name: "Cowboy (gravelly Texas)", value: "cowboy" },
+          { name: "Diva (entitled & annoyed)", value: "diva" },
         ),
     )
     .addBooleanOption(option => option.setName("enabled").setDescription("Turn voice output on or off"));

@@ -19,6 +19,15 @@ export type VoicePresetConfig = {
   monotone: boolean;
 };
 
+export const VOICE_PRESET_ORDER: readonly VoicePresetName[] = [
+  "gigi",
+  "gigachad",
+  "jarvis",
+  "arabic",
+  "cowboy",
+  "diva",
+];
+
 export const VOICE_PRESETS: Record<VoicePresetName, VoicePresetConfig> = {
   gigi: {
     name: "gigi",
@@ -36,7 +45,43 @@ export const VOICE_PRESETS: Record<VoicePresetName, VoicePresetConfig> = {
     similarityBoost: 0.88,
     monotone: true,
   },
+  jarvis: {
+    name: "jarvis",
+    label: "Jarvis (posh British butler)",
+    voiceId: "UEKYgullGqaF0keqT8Bu", // Chris Brift
+    stability: 0.5,
+    similarityBoost: 0.8,
+    monotone: false,
+  },
+  arabic: {
+    name: "arabic",
+    label: "Arabic (Jordanian baritone)",
+    voiceId: "pCKbQ4EPGE06zpEPGNvS", // Abdullah (ar-jordanian)
+    stability: 0.5,
+    similarityBoost: 0.8,
+    monotone: false,
+  },
+  cowboy: {
+    name: "cowboy",
+    label: "Cowboy (gravelly Texas)",
+    voiceId: "Bj9UqZbhQsanLzgalpEG", // Austin Knox V3
+    stability: 0.5,
+    similarityBoost: 0.8,
+    monotone: false,
+  },
+  diva: {
+    name: "diva",
+    label: "Diva (entitled & annoyed)",
+    voiceId: "a5zfmqTslZJBP0jutmVY", // Jen Frankie
+    stability: 0.5,
+    similarityBoost: 0.8,
+    monotone: false,
+  },
 };
+
+export function presetForVoiceId(voiceId: string): VoicePresetName {
+  return VOICE_PRESET_ORDER.find((name) => VOICE_PRESETS[name].voiceId === voiceId) ?? "gigi";
+}
 
 const MONOTONE_TAG_RE = /\s*\[[^\]]{1,32}\]\s*/g;
 
@@ -134,9 +179,7 @@ export class ElevenLabsStreamingTts implements TtsOutput {
   constructor(private opts: ElevenLabsTtsOptions) {
     this.modelId = opts.modelId ?? "eleven_v3";
     this.customVoiceId = opts.voiceId;
-    this.preset =
-      opts.preset ??
-      (opts.voiceId === VOICE_PRESETS.gigachad.voiceId ? "gigachad" : "gigi");
+    this.preset = opts.preset ?? presetForVoiceId(opts.voiceId);
   }
 
   getVoicePreset(): VoicePresetName {

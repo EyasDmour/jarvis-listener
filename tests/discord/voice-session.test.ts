@@ -513,8 +513,13 @@ it("strips bracketed emotion tags from channel text and toggles voice output via
   expect(ctrl.getStatus().voiceEnabled).toBe(true);
   expect(ctrl.getStatus().voicePreset).toBe("gigi");
   expect(ctrl.setVoicePreset()).toBe("gigachad");
-  expect(ctrl.getStatus().voicePreset).toBe("gigachad");
+  expect(ctrl.setVoicePreset()).toBe("jarvis");
+  expect(ctrl.setVoicePreset()).toBe("arabic");
+  expect(ctrl.setVoicePreset()).toBe("cowboy");
+  expect(ctrl.setVoicePreset()).toBe("diva");
   expect(ctrl.setVoicePreset()).toBe("gigi");
+  expect(ctrl.setVoicePreset("cowboy")).toBe("cowboy");
+  expect(ctrl.getStatus().voicePreset).toBe("cowboy");
   expect(ctrl.setCommandSttMode("elevenlabs")).toBe("elevenlabs");
   expect(ctrl.getStatus().commandProvider).toBe("elevenlabs");
   expect(ctrl.setCommandSttMode()).toBe("voxtype-parakeet");

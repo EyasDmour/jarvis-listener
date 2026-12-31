@@ -21,7 +21,7 @@ import { writeTools } from "../guardrails/policy.js";
 import { audioPrefix } from "../stt/agy-direct.js";
 import { SttRouter } from "../stt/router.js";
 import type { StreamingSttSession, SttResult } from "../stt/types.js";
-import { ElevenLabsStreamingTts, VOICE_PRESETS } from "../tts/elevenlabs.js";
+import { ElevenLabsStreamingTts, VOICE_PRESET_ORDER, presetForVoiceId } from "../tts/elevenlabs.js";
 import type { TtsOutput, VoicePresetName } from "../tts/types.js";
 import { detectArabicWakeCommand, hasJarvisAccess, isOwner } from "./auth.js";
 
@@ -152,7 +152,7 @@ export class VoiceSessionController {
     this.cooldown = new MistakeCooldown(test?.cooldownMs);
     this.router = SttRouter.fromConfig(cfg);
     this.voiceEnabled = cfg.ttsEnabled;
-    this.voicePreset = cfg.elevenLabsVoiceId === VOICE_PRESETS.gigachad.voiceId ? "gigachad" : "gigi";
+    this.voicePreset = presetForVoiceId(cfg.elevenLabsVoiceId);
     if (!test) {
       this.tts = new ElevenLabsStreamingTts({
         voiceId: cfg.elevenLabsVoiceId,
@@ -211,7 +211,8 @@ export class VoiceSessionController {
   }
 
   setVoicePreset(preset?: VoicePresetName): VoicePresetName {
-    const next: VoicePresetName = preset ?? (this.voicePreset === "gigi" ? "gigachad" : "gigi");
+    const idx = VOICE_PRESET_ORDER.indexOf(this.voicePreset);
+    const next: VoicePresetName = preset ?? VOICE_PRESET_ORDER[(idx + 1) % VOICE_PRESET_ORDER.length];
     this.voicePreset = next;
     this.tts?.setVoicePreset?.(next);
     return next;
@@ -751,6 +752,7 @@ export class VoiceSessionController {
     if (d.interruptAudio) this.tts?.stopSpeaking();
     if (d.modeChange === "silly") this.setSeriousMode(false);
     else if (d.modeChange === "serious") this.setSeriousMode(true);
+    if (d.voiceChange) this.setVoicePreset(d.voiceChange);
     const keepListening = false;
     this.clearFollowUp();
     if (d.kind === "approval_needed") {
