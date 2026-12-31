@@ -10,7 +10,7 @@ import {
 } from "@discordjs/voice";
 import prism from "prism-media";
 import { pipeline } from "node:stream";
-import { loadEnvConfig, type AppConfig } from "../config/env.js";
+import { loadEnvConfig, type AppConfig, type SttProviderName } from "../config/env.js";
 import type { ProjectProfile } from "../config/projects.js";
 import { AgyBridge, type JarvisDecision, type Turn } from "../agy/bridge.js";
 import { MistakeCooldown } from "../agy/cooldown.js";
@@ -22,7 +22,6 @@ import { audioPrefix } from "../stt/agy-direct.js";
 import { SttRouter } from "../stt/router.js";
 import type { StreamingSttSession, SttResult } from "../stt/types.js";
 import { ElevenLabsStreamingTts } from "../tts/elevenlabs.js";
-import { KokoroTtsOutput } from "../tts/kokoro.js";
 import type { TtsOutput } from "../tts/types.js";
 import { detectArabicWakeCommand, hasJarvisAccess, isOwner } from "./auth.js";
 
@@ -58,6 +57,12 @@ type FollowUp = {
 type Approval = NonNullable<JarvisDecision["pendingApproval"]> & { expiresAtMs: number };
 
 const SPEECH_RMS_THRESHOLD = 400;
+const EMOTION_TAG_RE =
+  /\s*\[(?:sighs?|breathes?|giggles?|laughs?|chuckles?|excited|bored|whispers?|gasps?|pauses?|sarcastic|amused|playful|teasing|yawns?|groans?|snickers?|clears throat)\]\s*/gi;
+
+export function stripEmotionTags(text: string): string {
+  return text.replace(EMOTION_TAG_RE, " ").replace(/\s+([,.;!?])/g, "$1").replace(/\s{2,}/g, " ").trim();
+}
 
 export function frameRms(pcm: Buffer) {
   const samples = Math.floor(pcm.length / 2);
@@ -115,6 +120,8 @@ export class VoiceSessionController {
   private trimmer = new SoftSilenceTrimmer();
   private wake = new WakeWordDetector();
   private tts?: TtsOutput;
+  private voiceEnabled: boolean;
+  private speakQueue = Promise.resolve();
   private router: SttRouter;
   private bridge: AgyBridge;
   private cooldown: MistakeCooldown;
@@ -142,11 +149,9 @@ export class VoiceSessionController {
   ) {
     this.cooldown = new MistakeCooldown(test?.cooldownMs);
     this.router = SttRouter.fromConfig(cfg);
-    if (!test && cfg.ttsEnabled && cfg.ttsProvider !== "off") {
-      this.tts =
-        cfg.ttsProvider === "elevenlabs"
-          ? new ElevenLabsStreamingTts({ voiceId: cfg.elevenLabsVoiceId, modelId: cfg.elevenLabsTtsModel })
-          : new KokoroTtsOutput({ voice: cfg.ttsVoice, speed: cfg.ttsSpeed });
+    this.voiceEnabled = cfg.ttsEnabled;
+    if (!test) {
+      this.tts = new ElevenLabsStreamingTts({ voiceId: cfg.elevenLabsVoiceId, modelId: cfg.elevenLabsTtsModel });
     }
     this.bridge = new AgyBridge({
       model: cfg.agyModel,
@@ -175,10 +180,38 @@ export class VoiceSessionController {
       passiveChunks: this.passiveChunks,
       commandsHandled: this.commandsHandled,
       passiveProvider: this.cfg.passiveSttProvider,
-      commandProvider: this.cfg.commandSttProvider,
+      commandProvider: this.router.getCommandProviderName(),
       wakeWord: this.wake.available,
       tts: this.tts?.available ?? false,
+      voiceEnabled: this.voiceEnabled,
     };
+  }
+
+  setCommandSttMode(mode?: "local" | "elevenlabs"): SttProviderName {
+    const current = this.router.getCommandProviderName();
+    const target: SttProviderName =
+      mode === "local"
+        ? "voxtype-parakeet"
+        : mode === "elevenlabs"
+          ? "elevenlabs"
+          : current === "elevenlabs"
+            ? "voxtype-parakeet"
+            : "elevenlabs";
+    return this.router.setCommandProvider(target);
+  }
+
+  async setVoiceEnabled(enabled?: boolean): Promise<boolean> {
+    const next = enabled === undefined ? !this.voiceEnabled : enabled;
+    this.voiceEnabled = next;
+    if (!next) {
+      this.tts?.stopSpeaking();
+      return false;
+    }
+    if (this.tts && !this.tts.available) {
+      await this.tts.start();
+      if (this.tts.available && this.connection) this.tts.attach(this.connection);
+    }
+    return this.voiceEnabled && (this.test ? true : Boolean(this.tts?.available));
   }
 
   private allowed(id: string) {
@@ -225,7 +258,7 @@ export class VoiceSessionController {
       await this.wake.start();
       if (this.tts) {
         const ttsStatus = await this.tts.start();
-        if (!ttsStatus.available) console.warn("Local Kokoro TTS unavailable; falling back to text-only replies.");
+        if (!ttsStatus.available) console.warn("ElevenLabs streaming TTS unavailable; falling back to text-only replies.");
       }
       if (this.closing) return;
       const connection = (this.connection = joinVoiceChannel({
@@ -234,7 +267,7 @@ export class VoiceSessionController {
         adapterCreator: channel.guild.voiceAdapterCreator,
         daveEncryption: true,
         selfDeaf: false,
-        selfMute: !(this.tts?.available ?? false),
+        selfMute: false,
       }));
       if (this.tts?.available) this.tts.attach(connection);
       const lost = () => {
@@ -316,7 +349,6 @@ export class VoiceSessionController {
       }
     } else if (!this.capture && this.inFlightSpeakerId === id) {
       if (this.allowed(id) && frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
-        this.tts?.stopSpeaking();
         this.startCommandCapture(id, undefined, "steering", this.cfg.followUpMaxTurns, pcm);
       }
     } else if (!this.capture && this.followUp?.id === id) {
@@ -325,13 +357,11 @@ export class VoiceSessionController {
         return;
       }
       if (frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
-        this.tts?.stopSpeaking();
         const remaining = this.followUp.remainingTurns;
         this.clearFollowUp();
         this.startCommandCapture(id, undefined, "followup", remaining, pcm);
       }
     } else if (speaker.hasJarvisAccess && this.allowed(id)) {
-      if (this.tts?.speaking && frameRms(pcm) > SPEECH_RMS_THRESHOLD) this.tts.stopSpeaking();
       this.wake.feedSpeakerPcm(id, pcm);
     }
   }
@@ -392,7 +422,6 @@ export class VoiceSessionController {
 
   async handleWakeTrigger(userId: string, wakeScore?: number) {
     if (this.closing || this.capture || !this.allowed(userId)) return;
-    this.tts?.stopSpeaking();
     this.clearFollowUp();
     this.startCommandCapture(userId, wakeScore, "wake", this.cfg.followUpMaxTurns);
   }
@@ -552,15 +581,16 @@ export class VoiceSessionController {
         });
         const agyMs = Date.now() - agyStart;
         let postMs = 0;
+        if (d.interruptAudio) this.tts?.stopSpeaking();
         if (
-          d.kind === "mistake_flag" &&
+          (d.kind === "mistake_flag" || d.kind === "answer") &&
           d.replyInChat &&
           this.cooldown.shouldAllow(d.topicKey || d.replyInChat)
         ) {
           const postStart = Date.now();
           await this.post(d.replyInChat);
           postMs = Date.now() - postStart;
-          await this.speakReply(d.spokenReply || d.replyInChat);
+          await this.speakReply(d.spokenReply || d.replyInChat, Boolean(d.interruptAudio));
         }
         this.logMetric(
           {
@@ -602,14 +632,15 @@ export class VoiceSessionController {
   }
 
   private async send(turn: Turn): Promise<JarvisDecision> {
-    const enriched = this.channel ? { ...turn, discordContext: this.discordContext() } : turn;
+    const withState = { ...turn, isSpeakingNow: Boolean(this.tts?.speaking) };
+    const enriched = this.channel ? { ...withState, discordContext: this.discordContext() } : withState;
     if (this.test) return this.test.agy?.sendTurn(enriched) ?? { kind: "noop", replyInChat: null };
     return this.bridge.sendTurn(enriched);
   }
 
   private async post(text: string) {
     if (this.closing) return;
-    const content = text.trim().split(/\r?\n/).slice(0, 4).join("\n").slice(0, 2000);
+    const content = stripEmotionTags(text).split(/\r?\n/).slice(0, 4).join("\n").slice(0, 2000);
     if (!content) return;
     if (this.test) await this.test.postChat?.(content);
     else
@@ -638,10 +669,19 @@ export class VoiceSessionController {
     return names;
   }
 
-  private async speakReply(text: string): Promise<number> {
-    if (this.closing || !this.tts?.available) return 0;
-    const res = await this.tts.speak(text, this.memberNameMap());
-    return res.synthMs;
+  private async speakReply(text: string, interrupt = false): Promise<number> {
+    if (this.closing || !this.voiceEnabled || !this.tts?.available) return 0;
+    if (interrupt) this.tts.stopSpeaking();
+    let synthMs = 0;
+    const run = async () => {
+      if (this.closing || !this.voiceEnabled || !this.tts?.available) return;
+      const res = await this.tts.speak(text, this.memberNameMap());
+      synthMs = res.synthMs;
+    };
+    const next = interrupt ? run() : this.speakQueue.then(run, run);
+    this.speakQueue = next.then(() => {}, () => {});
+    await next;
+    return synthMs;
   }
 
   private async command(
@@ -670,6 +710,7 @@ export class VoiceSessionController {
     const agyMs = Date.now() - agyStart;
     let postMs = 0;
     let ttsSynthMs = 0;
+    if (d.interruptAudio) this.tts?.stopSpeaking();
     const keepListening = d.kind !== "noop" && d.keepListening !== false;
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
@@ -710,7 +751,7 @@ export class VoiceSessionController {
       const pStart = Date.now();
       await this.post(d.replyInChat);
       postMs = Date.now() - pStart;
-      ttsSynthMs = await this.speakReply(d.spokenReply || d.replyInChat);
+      ttsSynthMs = await this.speakReply(d.spokenReply || d.replyInChat, Boolean(d.interruptAudio));
     }
     const nextRemaining = inFollowUp ? remainingFollowUps - 1 : remainingFollowUps;
     const unconsumed = this.drainUnconsumedSteer();

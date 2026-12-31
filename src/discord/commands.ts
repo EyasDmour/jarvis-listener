@@ -9,11 +9,21 @@ export function buildSlashCommands(manifest:ProjectsManifest):GuildCommand[] {
   const choices = Object.keys(manifest.projects).map(slug => ({name:slug,value:slug}));
   const join = new SlashCommandBuilder().setName("join").setDescription("Invite Jarvis to your voice channel")
     .addStringOption(option => option.setName("project").setDescription("Project for this meeting").addChoices(...choices));
+  const voice = new SlashCommandBuilder().setName("jarvis-voice").setDescription("Toggle or set Jarvis voice playback in VC")
+    .addBooleanOption(option => option.setName("enabled").setDescription("Turn voice output on or off (omit to toggle)"));
+  const stt = new SlashCommandBuilder().setName("jarvis-stt").setDescription("Switch Hey Jarvis command transcription between local Parakeet and ElevenLabs")
+    .addStringOption(option => option.setName("mode").setDescription("STT backend for Hey Jarvis commands (omit to toggle)")
+      .addChoices(
+        { name: "local (Parakeet EN)", value: "local" },
+        { name: "elevenlabs (Scribe v2 Arabic + EN)", value: "elevenlabs" },
+      ));
   const commands = [
     join,
     new SlashCommandBuilder().setName("leave").setDescription("End the call and save a private session note"),
     new SlashCommandBuilder().setName("jarvis-status").setDescription("Check the current listener session"),
     new SlashCommandBuilder().setName("jarvis-approve").setDescription("Approve the pending Discord action as owner"),
+    voice,
+    stt,
   ];
   return commands.map(command => command.toJSON() as GuildCommand);
 }

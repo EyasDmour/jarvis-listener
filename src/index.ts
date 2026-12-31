@@ -69,7 +69,22 @@ export function configureClient(client: Client, cfg: AppConfig, manifest: Projec
             s.passiveChunks + " chunks via " + s.passiveProvider,
             s.commandsHandled + " commands via " + s.commandProvider,
             s.wakeWord ? "Local wake enabled" : "Transcript wake only",
+            s.voiceEnabled && s.tts ? "Voice ON" : "Voice OFF",
           ].join(" · "),
+        );
+      }
+      case "jarvis-voice": {
+        const arg = i.options.getBoolean("enabled") ?? undefined;
+        const on = await session.setVoiceEnabled(arg);
+        return i.editReply(on ? "Jarvis voice output enabled." : "Jarvis voice output muted (text replies still active).");
+      }
+      case "jarvis-stt": {
+        const arg = (i.options.getString("mode") as "local" | "elevenlabs" | null) ?? undefined;
+        const provider = session.setCommandSttMode(arg);
+        return i.editReply(
+          provider === "elevenlabs"
+            ? "Hey Jarvis commands switched to **ElevenLabs Scribe v2** (Arabic + English + any language)."
+            : "Hey Jarvis commands switched to **local Parakeet** (English, $0).",
         );
       }
       case "jarvis-approve":

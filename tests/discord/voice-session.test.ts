@@ -104,7 +104,7 @@ it("feeds only the authorized speaker pre-roll and live command, closes after si
   await ctrl.stop();
 });
 
-it("requires exclusive attribution and current access for passive commands, blocking passive answers", async () => {
+it("requires exclusive attribution and current access for passive commands, rate-limiting passive chime-ins", async () => {
   const sendTurn = vi.fn(async (_t: Turn) => answer);
   const postChat = vi.fn(async () => {});
   let allowed = true;
@@ -131,7 +131,7 @@ it("requires exclusive attribution and current access for passive commands, bloc
     "COMMAND",
     "TRANSCRIPT_CHUNK",
   ]);
-  expect(postChat).toHaveBeenCalledOnce();
+  expect(postChat).toHaveBeenCalledTimes(2); // 1 passive chime-in (others cooldown-suppressed) + 1 COMMAND
 });
 
 it("matches word times after a different speaker, rejects overlapping wake words", async () => {
@@ -530,5 +530,35 @@ it("captures fast local Parakeet steering while agy is still thinking mid-turn",
 
   finishTurn1({ kind: "answer", replyInChat: "Found 3821.", keepListening: false });
   await Promise.resolve();
+  await ctrl.stop();
+});
+
+it("strips bracketed emotion tags from channel text and toggles voice output via setVoiceEnabled", async () => {
+  const posted: string[] = [];
+  const ctrl = VoiceSessionController.createForTest({
+    postChat: async (t) => {
+      posted.push(t);
+    },
+    stt: {
+      transcribePassive: async () => ({ text: "hey", provider: "elevenlabs" as const, latencyMs: 10 }),
+    },
+    agy: {
+      sendTurn: async () => ({
+        kind: "answer" as const,
+        replyInChat: "[sighs] Okay fine, [giggles] I found it!",
+        spokenReply: "[sighs] Okay fine... [giggles] I found it!",
+      }),
+    },
+  });
+  await ctrl.handlePassiveFlush(tempWav(tone), "", [auth]);
+  expect(posted[0]).toBe("Okay fine, I found it!");
+  expect(await ctrl.setVoiceEnabled(false)).toBe(false);
+  expect(ctrl.getStatus().voiceEnabled).toBe(false);
+  expect(await ctrl.setVoiceEnabled(true)).toBe(true);
+  expect(ctrl.getStatus().voiceEnabled).toBe(true);
+  expect(ctrl.setCommandSttMode("elevenlabs")).toBe("elevenlabs");
+  expect(ctrl.getStatus().commandProvider).toBe("elevenlabs");
+  expect(ctrl.setCommandSttMode()).toBe("voxtype-parakeet");
+  expect(ctrl.getStatus().commandProvider).toBe("voxtype-parakeet");
   await ctrl.stop();
 });

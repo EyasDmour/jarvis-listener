@@ -4,7 +4,6 @@ runtime/
 node_modules/
 dist/
 .venv/
-sidecar/models/
 __pycache__/
 tmp/
 *.pcm

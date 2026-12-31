@@ -26,6 +26,15 @@ export class SttRouter {
     return new SttRouter({commandProvider:providerFor(c.commandSttProvider), passiveChain:Array.from(names,providerFor)});
   }
 
+  getCommandProviderName(): SttProviderName {
+    return this.opts.commandProvider.name;
+  }
+
+  setCommandProvider(name: SttProviderName): SttProviderName {
+    this.opts.commandProvider = providerFor(name);
+    return this.opts.commandProvider.name;
+  }
+
   private async attempt(providers: SttProvider[], file: string, timeline: string) {
     let failure: unknown = Error("No STT provider");
     for (const provider of providers) {
@@ -62,8 +71,10 @@ export class SttRouter {
         const file = tempWav(Buffer.concat(chunks));
         let transferred = false;
         try {
-          const result = stream ? await this.transcribePassive(file, "")
-            : await this.attempt([commandProvider, ...passiveChain], file, "");
+          const chain = stream
+            ? passiveChain
+            : [commandProvider, ...passiveChain.filter((p) => p.name !== commandProvider.name)];
+          const result = await this.attempt(chain, file, "");
           // The direct adapter transfers ownership to the bridge's caller until the turn completes.
           transferred = result.provider === "agy-direct";
           return result;
