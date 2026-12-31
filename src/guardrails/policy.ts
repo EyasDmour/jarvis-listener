@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -9,6 +10,8 @@ const policySchema = z.object({
   activeProject: z.string().regex(/^[a-z0-9-]+$/),
   kbFiles: z.array(absolute), kbInboxDir: absolute, kbCheckScript: absolute,
   repoPath: absolute, allowedDiscordChannels: z.array(z.string().regex(/^\d+$/)),
+  guildId: z.string().regex(/^\d+$/).optional(),
+  mcpSchemaDir: absolute.optional(),
   turnSpeakerId: z.string().min(1).nullable(), isOwnerTurn: z.boolean(),
   phase: z.enum(["live", "closing"]),
   notePath: absolute.optional(), audioPath: absolute.optional(),
@@ -43,10 +46,33 @@ function canonical(file: string): string {
   return resolved;
 }
 
-const readTools = new Set(["discord_read_messages", "discord_search_messages", "discord_search_guild_messages",
-  "discord_fetch_pinned_messages", "discord_list_channels", "discord_list_channel_threads"]);
-export const writeTools = new Set(["discord_send_message", "discord_pin_message", "discord_create_thread"]);
+const readTools = new Set([
+  "discord_list_guilds", "discord_get_guild_info", "discord_get_server_stats",
+  "discord_list_channels", "discord_find_channel_by_name", "discord_list_channel_threads", "discord_get_channel_permissions",
+  "discord_list_members", "discord_search_members", "discord_get_member_info",
+  "discord_list_roles", "discord_get_role_members",
+  "discord_read_messages", "discord_search_messages", "discord_search_guild_messages",
+  "discord_fetch_pinned_messages", "discord_get_reactions", "discord_get_message_attachments",
+  "discord_list_scheduled_events", "discord_get_scheduled_event", "discord_get_poll_results",
+  "discord_get_forum_channels", "discord_list_forum_threads", "discord_get_forum_post",
+]);
+export const writeTools = new Set([
+  "discord_send_message", "discord_reply_message", "discord_send_embed", "discord_send_multiple_embeds",
+  "discord_pin_message", "discord_add_reaction", "discord_create_thread", "discord_add_thread_member",
+  "discord_create_poll", "discord_forward_message",
+]);
 const source = /\.(?:md|tsx?|jsx?|mjs|cjs|cs|csproj|sln|py|go|rs|java|kt|dart|cpp|h|css|html|sql|vue|svelte|sh|json|toml|ya?ml)$/i;
+const defaultMcpSchemaDir = path.join(os.homedir(), ".gemini/antigravity-cli/mcp/discord");
+
+function writeTargetChannel(toolName: string, args: Record<string, unknown>): string | undefined {
+  if (toolName === "discord_forward_message") {
+    return typeof args.target_channel_id === "string" ? args.target_channel_id : undefined;
+  }
+  if (toolName === "discord_add_thread_member") {
+    return typeof args.thread_id === "string" ? args.thread_id : undefined;
+  }
+  return typeof args.channel_id === "string" ? args.channel_id : undefined;
+}
 
 export function evaluateToolCall(call: ToolCall, policy: SessionPolicy, nowMs = Date.now()): Verdict {
   try {
@@ -56,6 +82,10 @@ export function evaluateToolCall(call: ToolCall, policy: SessionPolicy, nowMs = 
       const file = canonical(a.Path);
       if (!fs.statSync(file).isFile()) return deny;
       if (p.kbFiles.includes(file) || p.audioPath === file) return allow;
+      const schemaDir = p.mcpSchemaDir ?? defaultMcpSchemaDir;
+      if (fs.existsSync(schemaDir) && path.dirname(file) === canonical(schemaDir) && /\.(?:json|md)$/i.test(path.basename(file))) {
+        return allow;
+      }
       const rel = path.relative(canonical(p.repoPath), file);
       if (!rel.split("/").some(s => s.startsWith(".") || /secret|credential|password|private[-_]?key|^id_rsa|^appsettings/i.test(s))
           && source.test(rel)) return allow;
@@ -72,9 +102,12 @@ export function evaluateToolCall(call: ToolCall, policy: SessionPolicy, nowMs = 
     if (call.name !== "call_mcp_tool" || a.ServerName !== "discord" || p.phase !== "live" ||
         !p.turnSpeakerId || typeof a.ToolName !== "string") return deny;
     const args = z.record(z.string(), z.unknown()).parse(a.Arguments);
+    if (p.guildId && typeof args.guild_id === "string" && args.guild_id !== p.guildId) return deny;
     if (readTools.has(a.ToolName)) return allow;
-    const target = args.channel_id;
-    if (typeof target !== "string" || !writeTools.has(a.ToolName) || !p.allowedDiscordChannels.includes(target)) return deny;
+    const target = writeTargetChannel(a.ToolName, args);
+    if (!target || !writeTools.has(a.ToolName) || !p.allowedDiscordChannels.includes(target)) return deny;
+    if (a.ToolName === "discord_forward_message" && typeof args.source_channel_id === "string" &&
+        !p.allowedDiscordChannels.includes(args.source_channel_id)) return deny;
     const grant = p.approvedActionToken;
     if (p.isOwnerTurn || (grant && grant.tool === a.ToolName && grant.target === target &&
         grant.expiresAtMs > nowMs && (!grant.args || isDeepStrictEqual(args, grant.args)))) return allow;

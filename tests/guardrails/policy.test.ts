@@ -107,3 +107,27 @@ it("consumes approval once and rejects mismatched or expired grants", () => {
   fs.writeFileSync(policyPath,'{"isOwnerTurn":true}');
   expect(check()).toBe("deny");
 });
+
+it("allows reading Discord MCP schemas and expanded Discord lookup/message tools while blocking other MCPs", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jarvis-mcp-"));
+  const discordDir = path.join(tmp, "mcp/discord");
+  const elevenDir = path.join(tmp, "mcp/elevenlabs");
+  fs.mkdirSync(discordDir, { recursive: true });
+  fs.mkdirSync(elevenDir, { recursive: true });
+  const okSchema = path.join(discordDir, "discord_list_members.json");
+  const otherSchema = path.join(elevenDir, "creative_generate_speech.json");
+  fs.writeFileSync(okSchema, "{}");
+  fs.writeFileSync(otherSchema, "{}");
+
+  const p: SessionPolicy = {
+    ...basePolicy(tmp),
+    mcpSchemaDir: discordDir,
+    isOwnerTurn: true,
+  };
+  expect(evaluateToolCall({ name: "read_file", args: { Path: okSchema } }, p).decision).toBe("allow");
+  expect(evaluateToolCall({ name: "read_file", args: { Path: otherSchema } }, p).decision).toBe("deny");
+  expect(evaluateToolCall({ name: "read_file", args: { Path: path.join(discordDir, "../elevenlabs/creative_generate_speech.json") } }, p).decision).toBe("deny");
+  expect(evaluateToolCall({ name: "call_mcp_tool", args: { ServerName: "discord", ToolName: "discord_list_members", Arguments: { guild_id: "1567153206453207121" } } }, { ...p, isOwnerTurn: false }).decision).toBe("allow");
+  expect(evaluateToolCall({ name: "call_mcp_tool", args: { ServerName: "discord", ToolName: "discord_reply_message", Arguments: { channel_id: p.allowedDiscordChannels[0], message_id: "1", content: "hi" } } }, p).decision).toBe("allow");
+  expect(evaluateToolCall({ name: "call_mcp_tool", args: { ServerName: "discord", ToolName: "discord_send_dm", Arguments: { user_id: "1", content: "hi" } } }, p).decision).toBe("deny");
+});

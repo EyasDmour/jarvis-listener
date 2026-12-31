@@ -277,7 +277,7 @@ it("decodes a real Opus packet, flushes it on disconnect and cleans up without l
       } as unknown as VoiceChannel,
       { slug: "waybill", repoPath: "/tmp", domain: "university", kbFiles: [], allowedDiscordChannels: ["1"] },
     );
-    expect(startSession.mock.calls[0][0].allowedDiscordChannels).toEqual(["1", "2"]);
+    expect(startSession.mock.calls[0][0].allowedDiscordChannels).toEqual(["1", "123", "2"]);
     expect(joinVoiceChannel).toHaveBeenCalledWith(
       expect.objectContaining({ selfDeaf: false, daveEncryption: true }),
     );

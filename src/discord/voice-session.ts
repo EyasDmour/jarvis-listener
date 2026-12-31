@@ -184,7 +184,7 @@ export class VoiceSessionController {
     if (channel.guildId !== this.cfg.discordGuildId) throw Error("Wrong guild");
     this.started = Date.now();
     // Trust Discord's parent relationship, never a parent ID supplied by the model.
-    const allowed = new Set(project.allowedDiscordChannels);
+    const allowed = new Set([...project.allowedDiscordChannels, channel.id]);
     for (const candidate of channel.guild.channels.cache.values()) {
       if (
         candidate.isThread() &&
@@ -195,6 +195,7 @@ export class VoiceSessionController {
     }
     this.project = { ...project, allowedDiscordChannels: [...allowed] };
     this.channel = channel;
+    await channel.guild.members.fetch?.().catch(() => {});
     try {
       this.wake.on("trigger", ({ userId, score }) => this.background(this.handleWakeTrigger(userId, score)));
       this.wake.on("unavailable", () => {
@@ -476,9 +477,24 @@ export class VoiceSessionController {
     }
   }
 
+  private discordContext() {
+    const ch = this.channel;
+    if (!ch) return undefined;
+    const members = [...ch.guild.members.cache.values()]
+      .filter((m) => !m.user.bot)
+      .map((m) => ({ id: m.id, displayName: m.displayName, username: m.user.username }));
+    return {
+      guildId: ch.guildId,
+      voiceChannelId: ch.id,
+      voiceChannelName: ch.name,
+      members,
+    };
+  }
+
   private async send(turn: Turn): Promise<JarvisDecision> {
-    if (this.test) return this.test.agy?.sendTurn(turn) ?? { kind: "noop", replyInChat: null };
-    return this.bridge.sendTurn(turn);
+    const enriched = this.channel ? { ...turn, discordContext: this.discordContext() } : turn;
+    if (this.test) return this.test.agy?.sendTurn(enriched) ?? { kind: "noop", replyInChat: null };
+    return this.bridge.sendTurn(enriched);
   }
 
   private async post(text: string) {
@@ -486,7 +502,12 @@ export class VoiceSessionController {
     const content = text.trim().split(/\r?\n/).slice(0, 4).join("\n").slice(0, 2000);
     if (!content) return;
     if (this.test) await this.test.postChat?.(content);
-    else await this.channel?.send({ content, allowedMentions: { parse: [] }, flags: ["SuppressEmbeds"] });
+    else
+      await this.channel?.send({
+        content,
+        allowedMentions: { parse: ["users", "roles"] },
+        flags: ["SuppressEmbeds"],
+      });
   }
 
   private async command(id: string, content: string, audioPath?: string) {
