@@ -1,0 +1,31 @@
+{
+  "name": "jarvis-listener",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "tsx src/index.ts",
+    "register-commands": "tsx src/discord/register-commands.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "@elevenlabs/elevenlabs-js": "^2.86.0",
+    "@snazzah/davey": "^0.2.3",
+    "discord.js": "^14.29.0",
+    "dotenv": "^18.0.10",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

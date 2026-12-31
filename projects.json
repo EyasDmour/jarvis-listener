@@ -1,0 +1,13 @@
+{
+  "projects": {
+    "waybill": {
+      "domain": "university",
+      "kbFiles": [
+        "/home/eyas/Projects/kb/projects/waybill.md",
+        "/home/eyas/Projects/kb/decisions/waybill-locked-scope.md"
+      ],
+      "repoPath": "/home/eyas/Projects/WayBill",
+      "allowedDiscordChannels": ["1587105679368396860", "1587105672758034522", "1587105676734369893"]
+    }
+  }
+}
