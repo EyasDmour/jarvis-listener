@@ -25,10 +25,18 @@ class ChannelAwareDaveSessionFactory(
         val syncChannelMembers = {
             val jda = jdaProvider()
             val vc = jda?.getVoiceChannelById(channelId)
+            val added = mutableListOf<Long>()
             vc?.members?.forEach { member ->
                 val id = member.idLong
-                if (id != userId) inner.addUser(id)
+                if (id != userId) {
+                    inner.addUser(id)
+                    added.add(id)
+                }
             }
+            if (added.isNotEmpty()) {
+                println("[Jarvis DAVE] synced VC members for channel $channelId: $added")
+            }
+            Unit
         }
         syncChannelMembers()
         return object : DaveSession by inner {

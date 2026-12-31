@@ -164,6 +164,10 @@ class VoiceSessionController(
 
         bridge.startSession(scopedProject)
 
+        // Ensure all guild members are cached before opening voice so ChannelAwareDaveSessionFactory
+        // sees every pre-existing participant in the voice channel for libdave MLS Welcome verification.
+        runCatching { voiceChannel.guild.loadMembers().get() }
+
         val audioManager = voiceChannel.guild.audioManager
         audioManager.sendingHandler = tts
         audioManager.receivingHandler = this

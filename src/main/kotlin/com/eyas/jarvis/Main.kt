@@ -5,9 +5,11 @@ import com.eyas.jarvis.config.AppConfig
 import com.eyas.jarvis.discord.ChannelAwareDaveSessionFactory
 import com.eyas.jarvis.discord.JarvisCommands
 import net.dv8tion.jda.api.entities.Activity
+import net.dv8tion.jda.api.entities.Message
 import net.dv8tion.jda.api.requests.GatewayIntent
 
 fun main() {
+    Message.suppressContentIntentWarning()
     val cfg = AppConfig.load()
     val manifest = AppConfig.loadProjects(cfg.projectsConfig)
     require(manifest.projects.containsKey(cfg.defaultProjectSlug)) {
