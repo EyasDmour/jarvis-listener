@@ -130,9 +130,11 @@ export class ElevenLabsStreamingTts implements TtsOutput {
     const ac = (this.activeAbort = new AbortController());
     const t0 = Date.now();
     try {
-      const url =
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.opts.voiceId)}/stream` +
-        `?output_format=pcm_24000&optimize_streaming_latency=3`;
+      const qs =
+        this.modelId === "eleven_v3"
+          ? "output_format=pcm_24000"
+          : "output_format=pcm_24000&optimize_streaming_latency=3";
+      const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(this.opts.voiceId)}/stream?${qs}`;
       const res = await fetch(url, {
         method: "POST",
         signal: ac.signal,
@@ -151,7 +153,8 @@ export class ElevenLabsStreamingTts implements TtsOutput {
         }),
       });
       if (!res.ok || !res.body) {
-        console.warn(`[Jarvis TTS] ElevenLabs stream HTTP ${res.status}`);
+        const errBody = await res.text().catch(() => "");
+        console.warn(`[Jarvis TTS] ElevenLabs stream HTTP ${res.status}: ${errBody.slice(0, 240)}`);
         return { spoken: false, synthMs: Date.now() - t0, durationMs: 0 };
       }
 

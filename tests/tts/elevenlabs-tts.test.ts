@@ -60,6 +60,7 @@ describe("ElevenLabs streaming TTS", () => {
       vi.fn(async (url: string) => {
         expect(url).toContain("/v1/text-to-speech/n7Wi4g1bhpw4Bs8HK5ph/stream");
         expect(url).toContain("output_format=pcm_24000");
+        expect(url).not.toContain("optimize_streaming_latency");
         return new Response(body, { status: 200 });
       }),
     );
