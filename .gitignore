@@ -1,0 +1,8 @@
+.env
+.gradle/
+build/
+runtime/
+sidecar/.venv
+sidecar/__pycache__/
+*.iml
+.idea/

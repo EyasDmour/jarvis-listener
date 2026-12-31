@@ -1,0 +1,17 @@
+{
+  "jarvis-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [{ "type": "command", "command": "node ./pre-tool-guard.mjs", "timeout": 5 }]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./pre-invocation-steer.mjs",
+        "timeout": 3
+      }
+    ]
+  }
+}
