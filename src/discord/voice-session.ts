@@ -122,6 +122,7 @@ export class VoiceSessionController {
   private tts?: TtsOutput;
   private voiceEnabled: boolean;
   private voicePreset: VoicePresetName;
+  private seriousMode = true;
   private speakQueue = Promise.resolve();
   private router: SttRouter;
   private bridge: AgyBridge;
@@ -191,7 +192,22 @@ export class VoiceSessionController {
       tts: this.tts?.available ?? false,
       voiceEnabled: this.voiceEnabled,
       voicePreset: this.voicePreset,
+      seriousMode: this.seriousMode,
     };
+  }
+
+  setSeriousMode(serious?: boolean): boolean {
+    const next = serious === undefined ? !this.seriousMode : serious;
+    if (next === this.seriousMode) return next;
+    this.seriousMode = next;
+    if (!next) {
+      // Drop any half-buffered passive audio so nothing flushes while in Silly Mode.
+      this.trimmer = new SoftSilenceTrimmer();
+      if (!this.test) console.log("[Jarvis MODE] switched to SILLY mode (passive chunk transcription stopped)");
+    } else {
+      if (!this.test) console.log("[Jarvis MODE] switched to SERIOUS mode (passive chunk transcription active)");
+    }
+    return this.seriousMode;
   }
 
   setVoicePreset(preset?: VoicePresetName): VoicePresetName {
@@ -425,8 +441,10 @@ export class VoiceSessionController {
   private mixFrame() {
     const now = Date.now();
     const { pcm, speakers } = this.mixer.drainMixedFrame(now);
-    const flush = this.trimmer.push(pcm, now, speakers);
-    if (flush) this.flush(flush);
+    if (this.seriousMode) {
+      const flush = this.trimmer.push(pcm, now, speakers);
+      if (flush) this.flush(flush);
+    }
     return speakers.length > 0;
   }
 
@@ -571,6 +589,7 @@ export class VoiceSessionController {
   private async passive(file: string, timeline: string, spans: SpeakerSpan[]) {
     this.files.add(file);
     try {
+      if (!this.seriousMode) return;
       const stt = this.test ? this.test.stt : this.router;
       if (!stt) return;
       const result = await stt.transcribePassive(file, timeline);
@@ -646,7 +665,12 @@ export class VoiceSessionController {
   }
 
   private async send(turn: Turn): Promise<JarvisDecision> {
-    const withState = { ...turn, isSpeakingNow: Boolean(this.tts?.speaking), voicePreset: this.voicePreset };
+    const withState = {
+      ...turn,
+      isSpeakingNow: Boolean(this.tts?.speaking),
+      voicePreset: this.voicePreset,
+      seriousMode: this.seriousMode,
+    };
     const enriched = this.channel ? { ...withState, discordContext: this.discordContext() } : withState;
     if (this.test) return this.test.agy?.sendTurn(enriched) ?? { kind: "noop", replyInChat: null };
     return this.bridge.sendTurn(enriched);
@@ -725,6 +749,8 @@ export class VoiceSessionController {
     let postMs = 0;
     let ttsSynthMs = 0;
     if (d.interruptAudio) this.tts?.stopSpeaking();
+    if (d.modeChange === "silly") this.setSeriousMode(false);
+    else if (d.modeChange === "serious") this.setSeriousMode(true);
     const keepListening = false;
     this.clearFollowUp();
     if (d.kind === "approval_needed") {
@@ -823,8 +849,10 @@ export class VoiceSessionController {
       while (this.mixFrame()) {
         /* drain packets already decoded */
       }
-      let chunk;
-      while ((chunk = this.trimmer.forceFlush())) this.flush(chunk);
+      if (this.seriousMode) {
+        let chunk;
+        while ((chunk = this.trimmer.forceFlush())) this.flush(chunk);
+      }
     } finally {
       this.mixer = new AudioMixer();
       this.trimmer = new SoftSilenceTrimmer();

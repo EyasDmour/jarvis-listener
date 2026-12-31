@@ -28,6 +28,18 @@ export function buildSlashCommands(manifest:ProjectsManifest):GuildCommand[] {
         { name: "local (Parakeet EN)", value: "local" },
         { name: "elevenlabs (Scribe v2 Arabic + EN)", value: "elevenlabs" },
       ));
+  const mode = new SlashCommandBuilder()
+    .setName("jarvis-mode")
+    .setDescription("Toggle between Serious Mode (work + transcription) and Silly Mode (chill, no passive STT)")
+    .addStringOption(option =>
+      option
+        .setName("mode")
+        .setDescription("Mode to switch to (omit to toggle)")
+        .addChoices(
+          { name: "Serious (work + passive transcription)", value: "serious" },
+          { name: "Silly (chill personality, passive transcription OFF)", value: "silly" },
+        ),
+    );
   const commands = [
     join,
     new SlashCommandBuilder().setName("leave").setDescription("End the call and save a private session note"),
@@ -35,6 +47,7 @@ export function buildSlashCommands(manifest:ProjectsManifest):GuildCommand[] {
     new SlashCommandBuilder().setName("jarvis-approve").setDescription("Approve the pending Discord action as owner"),
     voice,
     stt,
+    mode,
   ];
   return commands.map(command => command.toJSON() as GuildCommand);
 }

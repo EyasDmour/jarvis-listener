@@ -71,6 +71,7 @@ export function configureClient(client: Client, cfg: AppConfig, manifest: Projec
             s.passiveChunks + " chunks via " + s.passiveProvider,
             s.commandsHandled + " commands via " + s.commandProvider,
             s.wakeWord ? "Local wake enabled" : "Transcript wake only",
+            s.seriousMode ? "Serious Mode (transcribing)" : "Silly Mode (passive STT OFF)",
             s.voiceEnabled && s.tts ? "Voice ON (" + VOICE_PRESETS[s.voicePreset].label + ")" : "Voice OFF",
           ].join(" · "),
         );
@@ -111,6 +112,15 @@ export function configureClient(client: Client, cfg: AppConfig, manifest: Projec
           provider === "elevenlabs"
             ? "Hey Jarvis commands switched to **ElevenLabs Scribe v2** (Arabic + English + any language)."
             : "Hey Jarvis commands switched to **local Parakeet** (English, $0).",
+        );
+      }
+      case "jarvis-mode": {
+        const arg = (i.options.getString("mode") as "serious" | "silly" | null) ?? undefined;
+        const serious = session.setSeriousMode(arg === "serious" ? true : arg === "silly" ? false : undefined);
+        return i.editReply(
+          serious
+            ? "Switched to **Serious Mode** — work focus and passive chunk transcription are ON."
+            : "Switched to **Silly Mode** — relaxed personality ON, passive chunk transcription stopped.",
         );
       }
       case "jarvis-approve":

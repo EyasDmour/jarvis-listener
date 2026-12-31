@@ -16,8 +16,9 @@ describe("MistakeCooldown and AgyBridge", () => {
   });
 
   it("parses strict JarvisDecision JSON and defaults malformed output safely to noop", () => {
-    const ok = parseDecisionJson('{"kind":"mistake_flag","replyInChat":"WayBill excludes LDAP.","topicKey":"ldap","kbBullet":null}');
+    const ok = parseDecisionJson('{"kind":"mistake_flag","replyInChat":"WayBill excludes LDAP.","topicKey":"ldap","kbBullet":null,"modeChange":"serious"}');
     expect(ok.kind).toBe("mistake_flag");
+    expect(ok.modeChange).toBe("serious");
     expect(parseDecisionJson("not json at all").kind).toBe("noop");
   });
 

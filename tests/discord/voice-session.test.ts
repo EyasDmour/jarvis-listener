@@ -521,3 +521,69 @@ it("strips bracketed emotion tags from channel text and toggles voice output via
   expect(ctrl.getStatus().commandProvider).toBe("voxtype-parakeet");
   await ctrl.stop();
 });
+
+it("stops passive chunk transcription in Silly Mode and lets the model toggle Silly <-> Serious mode", async () => {
+  vi.useFakeTimers();
+  const transcribePassive = vi.fn(async () => ({
+    text: "random chatter",
+    provider: "elevenlabs" as const,
+    latencyMs: 20,
+  }));
+  const sendTurn = vi
+    .fn()
+    .mockResolvedValueOnce({
+      kind: "answer" as const,
+      replyInChat: "Silly mode engaged!",
+      modeChange: "silly" as const,
+    })
+    .mockResolvedValueOnce({
+      kind: "answer" as const,
+      replyInChat: "Sounds like real WayBill work — switching back to Serious Mode!",
+      modeChange: "serious" as const,
+    });
+  let cmdIdx = 0;
+  const openCommandStream = vi.fn(() => ({
+    writePcm: vi.fn(),
+    end: vi.fn(async () => ({
+      provider: "voxtype-parakeet" as const,
+      text: ["go silly mode", "how should we structure the MongoDB audit log for WayBill?"][cmdIdx++],
+      latencyMs: 40,
+    })),
+    abort: vi.fn(),
+  }));
+  const ctrl = VoiceSessionController.createForTest({
+    speakerAccessLookup: (id) => id === "1",
+    stt: { transcribePassive },
+    openCommandStream,
+    agy: { sendTurn },
+    postChat: vi.fn(async () => {}),
+  });
+
+  expect(ctrl.getStatus().seriousMode).toBe(true);
+
+  // Voice request to go silly mode -> model returns modeChange: "silly"
+  await ctrl.handleWakeTrigger("1");
+  ctrl.ingestPcm(auth, tone);
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(ctrl.getStatus().seriousMode).toBe(false);
+  expect(sendTurn.mock.calls[0][0]).toMatchObject({ seriousMode: true });
+
+  // Passive chunk during Silly Mode MUST NOT call passive STT and MUST delete temp WAV
+  const wav = tempWav(tone);
+  await ctrl.handlePassiveFlush(wav, "[00:00-00:05] A", [auth]);
+  expect(transcribePassive).not.toHaveBeenCalled();
+  expect(fs.existsSync(wav)).toBe(false);
+
+  // Serious work question during Silly Mode -> model sees seriousMode:false and returns modeChange:"serious"
+  await ctrl.handleWakeTrigger("1");
+  ctrl.ingestPcm(auth, tone);
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(sendTurn.mock.calls[1][0]).toMatchObject({ seriousMode: false });
+  expect(ctrl.getStatus().seriousMode).toBe(true);
+
+  // Passive chunk now works again in Serious Mode
+  const wav2 = tempWav(tone);
+  await ctrl.handlePassiveFlush(wav2, "[00:05-00:10] A", [auth]);
+  expect(transcribePassive).toHaveBeenCalledTimes(1);
+  await ctrl.stop();
+});
