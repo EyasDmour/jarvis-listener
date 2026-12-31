@@ -631,7 +631,7 @@ export class VoiceSessionController {
     }
     const agyMs = Date.now() - agyStart;
     let postMs = 0;
-    const keepListening = Boolean(d.keepListening) && d.kind !== "noop";
+    const keepListening = d.kind !== "noop" && d.keepListening !== false;
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
       const channels = this.project?.allowedDiscordChannels ?? this.test?.allowedDiscordChannels ?? [];

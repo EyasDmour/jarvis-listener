@@ -15,7 +15,7 @@ const envSchema = z.object({
   COMMAND_INITIAL_SILENCE_MS: z.coerce.number().int().min(300).max(10000).default(2200),
   COMMAND_SILENCE_MS: z.coerce.number().int().min(200).max(5000).default(1300),
   COMMAND_SPEAKING_END_MS: z.coerce.number().int().min(100).max(2000).default(900),
-  FOLLOWUP_IDLE_MS: z.coerce.number().int().min(2000).max(60000).default(12000),
+  FOLLOWUP_IDLE_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
   FOLLOWUP_MAX_TURNS: z.coerce.number().int().min(0).max(20).default(6),
   PASSIVE_STT_PROVIDER: provider.default("elevenlabs"),
   PASSIVE_STT_FALLBACK: z.string().default("groq,voxtype-cohere")

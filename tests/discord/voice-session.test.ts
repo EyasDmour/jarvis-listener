@@ -411,19 +411,20 @@ it("trims pre-roll to ~40ms so prior wake-word audio does not leak and cuts at 1
   await ctrl.stop();
 });
 
-it("keeps capturing fast Parakeet follow-ups without wake word until Jarvis sets keepListening false or idle expires", async () => {
+it("always starts keepListening after wake word, continues on related follow-ups, and stops silently on unrelated speech", async () => {
   vi.useFakeTimers();
   const writePcm = vi.fn();
   let callNum = 0;
   const end = vi.fn(async () => ({
     provider: "voxtype-parakeet" as const,
-    text: ++callNum === 1 ? "look for number 38" : "thanks that is all",
+    text: ["look for number 38", "also check the report", "bro pass me the charger"][callNum++],
     latencyMs: 80,
   }));
   const sendTurn = vi
     .fn()
-    .mockResolvedValueOnce({ kind: "answer" as const, replyInChat: "Do you mean 3821?", keepListening: true })
-    .mockResolvedValueOnce({ kind: "answer" as const, replyInChat: "You're welcome.", keepListening: false });
+    .mockResolvedValueOnce({ kind: "answer" as const, replyInChat: "Do you mean 3821?" }) // omitted keepListening -> still stays listening
+    .mockResolvedValueOnce({ kind: "answer" as const, replyInChat: "Checked the report too.", keepListening: true })
+    .mockResolvedValueOnce({ kind: "noop" as const, replyInChat: null, keepListening: false }); // unrelated -> silent stop
   const postChat = vi.fn(async () => {});
   const ctrl = VoiceSessionController.createForTest({
     speakerAccessLookup: (id) => id === "1",
@@ -432,35 +433,41 @@ it("keeps capturing fast Parakeet follow-ups without wake word until Jarvis sets
     agy: { sendTurn },
   });
 
-  // Turn 1: wake-word initiated -> agy replies with keepListening: true
+  // Turn 1: wake-word initiated -> always arms follow-up mode even when keepListening is omitted
   await ctrl.handleWakeTrigger("1");
   ctrl.ingestPcm(auth, tone);
   await vi.advanceTimersByTimeAsync(1350);
   expect(sendTurn).toHaveBeenCalledTimes(1);
   expect(sendTurn.mock.calls[0][0]).toMatchObject({ type: "COMMAND", inFollowUp: false });
 
-  // Turn 2: speaker talks again WITHOUT saying "Hey Jarvis" -> auto-captures via Parakeet
+  // Turn 2: related follow-up WITHOUT wake word -> answers and stays armed
   ctrl.ingestPcm(auth, tone);
   await vi.advanceTimersByTimeAsync(1350);
   expect(sendTurn).toHaveBeenCalledTimes(2);
   expect(sendTurn.mock.calls[1][0]).toMatchObject({ type: "COMMAND", inFollowUp: true });
   expect(postChat).toHaveBeenCalledTimes(2);
 
-  // Turn 3: keepListening was false -> speaking again does NOT trigger command capture
+  // Turn 3: unrelated speech -> silent noop + disarms follow-up mode
   ctrl.ingestPcm(auth, tone);
   await vi.advanceTimersByTimeAsync(1350);
-  expect(sendTurn).toHaveBeenCalledTimes(2);
+  expect(sendTurn).toHaveBeenCalledTimes(3);
+  expect(postChat).toHaveBeenCalledTimes(2); // did NOT spam chat
+
+  // Turn 4: speaking again now does NOT trigger command capture
+  ctrl.ingestPcm(auth, tone);
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(sendTurn).toHaveBeenCalledTimes(3);
   await ctrl.stop();
 });
 
-it("disarms follow-up listening after idle timeout with no speech", async () => {
+it("disarms follow-up listening after 5s idle timeout with no speech", async () => {
   vi.useFakeTimers();
   const openCommandStream = vi.fn(() => ({
     writePcm: vi.fn(),
     end: vi.fn(async () => ({ provider: "voxtype-parakeet" as const, text: "check status", latencyMs: 50 })),
     abort: vi.fn(),
   }));
-  const sendTurn = vi.fn(async () => ({ kind: "answer" as const, replyInChat: "Need more?", keepListening: true }));
+  const sendTurn = vi.fn(async () => ({ kind: "answer" as const, replyInChat: "Status OK." }));
   const ctrl = VoiceSessionController.createForTest({
     speakerAccessLookup: (id) => id === "1",
     openCommandStream,
@@ -473,8 +480,8 @@ it("disarms follow-up listening after idle timeout with no speech", async () => 
   await vi.advanceTimersByTimeAsync(1350);
   expect(openCommandStream).toHaveBeenCalledTimes(1);
 
-  // Wait past default 12s follow-up idle timeout without speaking
-  await vi.advanceTimersByTimeAsync(12500);
+  // Wait past default 5s follow-up idle timeout without speaking
+  await vi.advanceTimersByTimeAsync(5100);
   ctrl.ingestPcm(auth, tone);
   await vi.advanceTimersByTimeAsync(1350);
   expect(openCommandStream).toHaveBeenCalledTimes(1);
