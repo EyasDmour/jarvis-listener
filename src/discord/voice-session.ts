@@ -21,6 +21,7 @@ import { writeTools } from "../guardrails/policy.js";
 import { audioPrefix } from "../stt/agy-direct.js";
 import { SttRouter } from "../stt/router.js";
 import type { StreamingSttSession, SttResult } from "../stt/types.js";
+import { ElevenLabsStreamingTts } from "../tts/elevenlabs.js";
 import { KokoroTtsOutput } from "../tts/kokoro.js";
 import type { TtsOutput } from "../tts/types.js";
 import { detectArabicWakeCommand, hasJarvisAccess, isOwner } from "./auth.js";
@@ -141,8 +142,11 @@ export class VoiceSessionController {
   ) {
     this.cooldown = new MistakeCooldown(test?.cooldownMs);
     this.router = SttRouter.fromConfig(cfg);
-    if (!test && cfg.ttsEnabled) {
-      this.tts = new KokoroTtsOutput({ voice: cfg.ttsVoice, speed: cfg.ttsSpeed });
+    if (!test && cfg.ttsEnabled && cfg.ttsProvider !== "off") {
+      this.tts =
+        cfg.ttsProvider === "elevenlabs"
+          ? new ElevenLabsStreamingTts({ voiceId: cfg.elevenLabsVoiceId, modelId: cfg.elevenLabsTtsModel })
+          : new KokoroTtsOutput({ voice: cfg.ttsVoice, speed: cfg.ttsSpeed });
     }
     this.bridge = new AgyBridge({
       model: cfg.agyModel,
@@ -556,7 +560,7 @@ export class VoiceSessionController {
           const postStart = Date.now();
           await this.post(d.replyInChat);
           postMs = Date.now() - postStart;
-          await this.speakReply(d.replyInChat);
+          await this.speakReply(d.spokenReply || d.replyInChat);
         }
         this.logMetric(
           {
@@ -706,7 +710,7 @@ export class VoiceSessionController {
       const pStart = Date.now();
       await this.post(d.replyInChat);
       postMs = Date.now() - pStart;
-      ttsSynthMs = await this.speakReply(d.replyInChat);
+      ttsSynthMs = await this.speakReply(d.spokenReply || d.replyInChat);
     }
     const nextRemaining = inFollowUp ? remainingFollowUps - 1 : remainingFollowUps;
     const unconsumed = this.drainUnconsumedSteer();
