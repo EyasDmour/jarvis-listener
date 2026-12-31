@@ -21,6 +21,8 @@ import { writeTools } from "../guardrails/policy.js";
 import { audioPrefix } from "../stt/agy-direct.js";
 import { SttRouter } from "../stt/router.js";
 import type { StreamingSttSession, SttResult } from "../stt/types.js";
+import { KokoroTtsOutput } from "../tts/kokoro.js";
+import type { TtsOutput } from "../tts/types.js";
 import { detectArabicWakeCommand, hasJarvisAccess, isOwner } from "./auth.js";
 
 type TestPorts = {
@@ -111,6 +113,7 @@ export class VoiceSessionController {
   private mixer = new AudioMixer();
   private trimmer = new SoftSilenceTrimmer();
   private wake = new WakeWordDetector();
+  private tts?: TtsOutput;
   private router: SttRouter;
   private bridge: AgyBridge;
   private cooldown: MistakeCooldown;
@@ -138,6 +141,9 @@ export class VoiceSessionController {
   ) {
     this.cooldown = new MistakeCooldown(test?.cooldownMs);
     this.router = SttRouter.fromConfig(cfg);
+    if (!test && cfg.ttsEnabled) {
+      this.tts = new KokoroTtsOutput({ voice: cfg.ttsVoice, speed: cfg.ttsSpeed });
+    }
     this.bridge = new AgyBridge({
       model: cfg.agyModel,
       effort: cfg.agyEffort,
@@ -167,6 +173,7 @@ export class VoiceSessionController {
       passiveProvider: this.cfg.passiveSttProvider,
       commandProvider: this.cfg.commandSttProvider,
       wakeWord: this.wake.available,
+      tts: this.tts?.available ?? false,
     };
   }
 
@@ -212,6 +219,10 @@ export class VoiceSessionController {
         if (!this.closing) console.warn("Using transcript wake detection.");
       });
       await this.wake.start();
+      if (this.tts) {
+        const ttsStatus = await this.tts.start();
+        if (!ttsStatus.available) console.warn("Local Kokoro TTS unavailable; falling back to text-only replies.");
+      }
       if (this.closing) return;
       const connection = (this.connection = joinVoiceChannel({
         guildId: channel.guildId,
@@ -219,8 +230,9 @@ export class VoiceSessionController {
         adapterCreator: channel.guild.voiceAdapterCreator,
         daveEncryption: true,
         selfDeaf: false,
-        selfMute: true,
+        selfMute: !(this.tts?.available ?? false),
       }));
+      if (this.tts?.available) this.tts.attach(connection);
       const lost = () => {
         if (!this.closing) this.stop("disconnect").catch(() => console.error("Session shutdown failed."));
       };
@@ -300,6 +312,7 @@ export class VoiceSessionController {
       }
     } else if (!this.capture && this.inFlightSpeakerId === id) {
       if (this.allowed(id) && frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
+        this.tts?.stopSpeaking();
         this.startCommandCapture(id, undefined, "steering", this.cfg.followUpMaxTurns, pcm);
       }
     } else if (!this.capture && this.followUp?.id === id) {
@@ -308,11 +321,15 @@ export class VoiceSessionController {
         return;
       }
       if (frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
+        this.tts?.stopSpeaking();
         const remaining = this.followUp.remainingTurns;
         this.clearFollowUp();
         this.startCommandCapture(id, undefined, "followup", remaining, pcm);
       }
-    } else if (speaker.hasJarvisAccess && this.allowed(id)) this.wake.feedSpeakerPcm(id, pcm);
+    } else if (speaker.hasJarvisAccess && this.allowed(id)) {
+      if (this.tts?.speaking && frameRms(pcm) > SPEECH_RMS_THRESHOLD) this.tts.stopSpeaking();
+      this.wake.feedSpeakerPcm(id, pcm);
+    }
   }
 
   private clearFollowUp() {
@@ -371,6 +388,7 @@ export class VoiceSessionController {
 
   async handleWakeTrigger(userId: string, wakeScore?: number) {
     if (this.closing || this.capture || !this.allowed(userId)) return;
+    this.tts?.stopSpeaking();
     this.clearFollowUp();
     this.startCommandCapture(userId, wakeScore, "wake", this.cfg.followUpMaxTurns);
   }
@@ -486,11 +504,12 @@ export class VoiceSessionController {
             sttAfterSilenceMs,
             agyMs: meta.agyMs,
             postMs: meta.postMs,
+            ttsSynthMs: meta.ttsSynthMs,
             totalAfterSilenceMs,
             kind: meta.kind,
             transcript: file ? "[agy-direct-audio]" : result.text,
           },
-          `[Jarvis ${inFollowUp ? "FOLLOWUP" : "CMD"}] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms keep=${meta.keepListening} | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
+          `[Jarvis ${inFollowUp ? "FOLLOWUP" : "CMD"}] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms tts=${meta.ttsSynthMs}ms total=${totalAfterSilenceMs}ms keep=${meta.keepListening} | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
         );
       }
     } finally {
@@ -537,6 +556,7 @@ export class VoiceSessionController {
           const postStart = Date.now();
           await this.post(d.replyInChat);
           postMs = Date.now() - postStart;
+          await this.speakReply(d.replyInChat);
         }
         this.logMetric(
           {
@@ -606,13 +626,27 @@ export class VoiceSessionController {
     return this.bridge.drainUnconsumedSteering();
   }
 
+  private memberNameMap(): Map<string, string> {
+    const names = new Map<string, string>();
+    for (const m of this.channel?.guild.members.cache.values() ?? []) {
+      names.set(m.id, m.displayName);
+    }
+    return names;
+  }
+
+  private async speakReply(text: string): Promise<number> {
+    if (this.closing || !this.tts?.available) return 0;
+    const res = await this.tts.speak(text, this.memberNameMap());
+    return res.synthMs;
+  }
+
   private async command(
     id: string,
     content: string,
     audioPath?: string,
     inFollowUp = false,
     remainingFollowUps = this.cfg.followUpMaxTurns,
-  ): Promise<{ kind: JarvisDecision["kind"]; agyMs: number; postMs: number; keepListening: boolean }> {
+  ): Promise<{ kind: JarvisDecision["kind"]; agyMs: number; postMs: number; ttsSynthMs: number; keepListening: boolean }> {
     this.commandsHandled++;
     const agyStart = Date.now();
     this.inFlightSpeakerId = id;
@@ -631,6 +665,7 @@ export class VoiceSessionController {
     }
     const agyMs = Date.now() - agyStart;
     let postMs = 0;
+    let ttsSynthMs = 0;
     const keepListening = d.kind !== "noop" && d.keepListening !== false;
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
@@ -645,16 +680,16 @@ export class VoiceSessionController {
         await this.post("I couldn't authorize that action.");
         postMs = Date.now() - pStart;
         this.clearFollowUp();
-        return { kind: d.kind, agyMs, postMs, keepListening: false };
+        return { kind: d.kind, agyMs, postMs, ttsSynthMs, keepListening: false };
       }
       if (this.pending && this.pending.expiresAtMs > Date.now()) {
         this.clearFollowUp();
-        return { kind: d.kind, agyMs, postMs, keepListening: false };
+        return { kind: d.kind, agyMs, postMs, ttsSynthMs, keepListening: false };
       }
       const preview = JSON.stringify(action.args);
       if (preview.length > 1500) {
         this.clearFollowUp();
-        return { kind: d.kind, agyMs, postMs, keepListening: false };
+        return { kind: d.kind, agyMs, postMs, ttsSynthMs, keepListening: false };
       }
       const pStart = Date.now();
       await this.post(
@@ -665,11 +700,13 @@ export class VoiceSessionController {
           "\nUse /jarvis-approve.",
       );
       postMs = Date.now() - pStart;
+      ttsSynthMs = await this.speakReply("Owner approval needed. Use slash jarvis approve.");
       this.pending = { ...action, expiresAtMs: Date.now() + 120000 };
     } else if (d.kind === "answer" && d.replyInChat) {
       const pStart = Date.now();
       await this.post(d.replyInChat);
       postMs = Date.now() - pStart;
+      ttsSynthMs = await this.speakReply(d.replyInChat);
     }
     const nextRemaining = inFollowUp ? remainingFollowUps - 1 : remainingFollowUps;
     const unconsumed = this.drainUnconsumedSteer();
@@ -680,7 +717,7 @@ export class VoiceSessionController {
     } else {
       this.clearFollowUp();
     }
-    return { kind: d.kind, agyMs, postMs, keepListening: keepListening && nextRemaining > 0 };
+    return { kind: d.kind, agyMs, postMs, ttsSynthMs, keepListening: keepListening && nextRemaining > 0 };
   }
 
   async approvePendingAction(actorUserId: string) {
@@ -715,11 +752,13 @@ export class VoiceSessionController {
   private async shutdown(reason: string) {
     clearInterval(this.timer);
     this.clearFollowUp();
+    this.tts?.stopSpeaking();
     this.pending = undefined;
     const connection = this.connection;
     if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();
     this.finishCapture();
     const stopped = this.wake.stop();
+    const ttsClosed = this.tts?.close() ?? Promise.resolve();
     try {
       while (this.mixFrame()) {
         /* drain packets already decoded */
@@ -730,6 +769,7 @@ export class VoiceSessionController {
       this.mixer = new AudioMixer();
       this.trimmer = new SoftSilenceTrimmer();
       await stopped;
+      await ttsClosed;
       await Promise.allSettled([...this.jobs]);
       for (const file of this.files) this.removeFile(file);
       if (this.sessionStarted) {
