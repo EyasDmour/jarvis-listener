@@ -480,3 +480,48 @@ it("disarms follow-up listening after idle timeout with no speech", async () => 
   expect(openCommandStream).toHaveBeenCalledTimes(1);
   await ctrl.stop();
 });
+
+it("captures fast local Parakeet steering while agy is still thinking mid-turn", async () => {
+  vi.useFakeTimers();
+  let callNum = 0;
+  const openCommandStream = vi.fn(() => ({
+    writePcm: vi.fn(),
+    end: vi.fn(async () => ({
+      provider: "voxtype-parakeet" as const,
+      text: ++callNum === 1 ? "find that correspondence number" : "it starts with 38",
+      latencyMs: 60,
+    })),
+    abort: vi.fn(),
+  }));
+  let finishTurn1!: (d: { kind: "answer"; replyInChat: string; keepListening: boolean }) => void;
+  const sendTurn = vi.fn(
+    () =>
+      new Promise<{ kind: "answer"; replyInChat: string; keepListening: boolean }>((resolve) => {
+        finishTurn1 = resolve;
+      }),
+  );
+  const steer = vi.fn();
+  const postChat = vi.fn(async () => {});
+  const ctrl = VoiceSessionController.createForTest({
+    speakerAccessLookup: (id) => id === "1",
+    openCommandStream,
+    agy: { sendTurn, steer, drainUnconsumedSteering: () => [] },
+    postChat,
+  });
+
+  // Initial wake command starts thinking (pending promise)
+  await ctrl.handleWakeTrigger("1");
+  ctrl.ingestPcm(auth, tone);
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(sendTurn).toHaveBeenCalledTimes(1);
+
+  // Speaker speaks AGAIN while agy is STILL thinking -> captured & steered immediately
+  ctrl.ingestPcm(auth, tone);
+  await vi.advanceTimersByTimeAsync(1350);
+  expect(openCommandStream).toHaveBeenCalledTimes(2);
+  expect(steer).toHaveBeenCalledWith("it starts with 38");
+
+  finishTurn1({ kind: "answer", replyInChat: "Found 3821.", keepListening: false });
+  await Promise.resolve();
+  await ctrl.stop();
+});

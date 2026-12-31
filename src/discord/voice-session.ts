@@ -28,19 +28,20 @@ type TestPorts = {
   speakerAccessLookup?: (id: string) => boolean;
   stt?: Pick<SttRouter, "transcribePassive">;
   openCommandStream?: () => StreamingSttSession;
-  agy?: Pick<AgyBridge, "sendTurn">;
+  agy?: Pick<AgyBridge, "sendTurn"> & Partial<Pick<AgyBridge, "steer" | "drainUnconsumedSteering">>;
   closeAndCompact?: AgyBridge["closeAndCompact"];
   cooldownMs?: number;
   ownerUserId?: string;
   allowedDiscordChannels?: string[];
 };
+type CaptureMode = "wake" | "followup" | "steering";
 type Capture = {
   id: string;
   stream: StreamingSttSession;
   silence: NodeJS.Timeout;
   cap: NodeJS.Timeout;
   hasSpeech: boolean;
-  inFollowUp: boolean;
+  mode: CaptureMode;
   remainingFollowUps: number;
   triggeredAtMs: number;
   wakeScore?: number;
@@ -118,6 +119,7 @@ export class VoiceSessionController {
   private project?: ProjectProfile;
   private capture?: Capture;
   private followUp?: FollowUp;
+  private inFlightSpeakerId?: string;
   private pending?: Approval;
   private fastRequests = new Map<string, number>();
   private timer?: NodeJS.Timeout;
@@ -296,6 +298,10 @@ export class VoiceSessionController {
         this.capture.hasSpeech = true;
         this.resetSilenceTimer(this.capture, this.cfg.commandSilenceMs);
       }
+    } else if (!this.capture && this.inFlightSpeakerId === id) {
+      if (this.allowed(id) && frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
+        this.startCommandCapture(id, undefined, "steering", this.cfg.followUpMaxTurns, pcm);
+      }
     } else if (!this.capture && this.followUp?.id === id) {
       if (!this.allowed(id)) {
         this.clearFollowUp();
@@ -304,7 +310,7 @@ export class VoiceSessionController {
       if (frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
         const remaining = this.followUp.remainingTurns;
         this.clearFollowUp();
-        this.startCommandCapture(id, undefined, true, remaining, pcm);
+        this.startCommandCapture(id, undefined, "followup", remaining, pcm);
       }
     } else if (speaker.hasJarvisAccess && this.allowed(id)) this.wake.feedSpeakerPcm(id, pcm);
   }
@@ -366,13 +372,13 @@ export class VoiceSessionController {
   async handleWakeTrigger(userId: string, wakeScore?: number) {
     if (this.closing || this.capture || !this.allowed(userId)) return;
     this.clearFollowUp();
-    this.startCommandCapture(userId, wakeScore, false, this.cfg.followUpMaxTurns);
+    this.startCommandCapture(userId, wakeScore, "wake", this.cfg.followUpMaxTurns);
   }
 
   private startCommandCapture(
     userId: string,
     wakeScore: number | undefined,
-    inFollowUp: boolean,
+    mode: CaptureMode,
     remainingFollowUps: number,
     initialFrame?: Buffer,
   ) {
@@ -391,12 +397,12 @@ export class VoiceSessionController {
       ),
       cap: setTimeout(() => this.finishCapture(), 30000),
       hasSpeech: hasInitialSpeech,
-      inFollowUp,
+      mode,
       remainingFollowUps,
       triggeredAtMs: now,
       wakeScore,
     };
-    const preRollMs = inFollowUp ? Math.max(this.cfg.commandPrerollMs, 100) : this.cfg.commandPrerollMs;
+    const preRollMs = mode !== "wake" ? Math.max(this.cfg.commandPrerollMs, 100) : this.cfg.commandPrerollMs;
     if (preRollMs > 0) {
       const preRoll = this.mixer.getSpeakerPreRoll(userId, preRollMs);
       if (preRoll.length > 0) stream.writePcm(preRoll);
@@ -444,19 +450,34 @@ export class VoiceSessionController {
             if (until <= Date.now()) this.fastRequests.delete(key);
           this.fastRequests.set(this.requestKey(active.id, result.text), Date.now() + 150000);
         }
+        // If captured while agy is mid-turn for this same speaker, inject as live PreInvocation steering!
+        if (active.mode === "steering" && !file && this.inFlightSpeakerId === active.id) {
+          this.enqueueSteer(result.text);
+          this.logMetric(
+            {
+              lane: "steering",
+              sttProvider: result.provider,
+              sttAfterSilenceMs,
+              transcript: result.text,
+            },
+            `[Jarvis STEER] stt=${sttAfterSilenceMs}ms (${result.provider}) -> queued mid-turn | "${result.text}"`,
+          );
+          return;
+        }
+        const inFollowUp = active.mode !== "wake";
         const meta = await this.command(
           active.id,
           file ? "Transcribe and answer the spoken request." : result.text,
           file,
-          active.inFollowUp,
+          inFollowUp,
           active.remainingFollowUps,
         );
         const captureMs = (active.captureEndedAtMs ?? sttWaitStart) - active.triggeredAtMs;
         const totalAfterSilenceMs = Date.now() - (active.captureEndedAtMs ?? sttWaitStart);
         this.logMetric(
           {
-            lane: active.inFollowUp ? "followup" : "command",
-            inFollowUp: active.inFollowUp,
+            lane: inFollowUp ? "followup" : "command",
+            inFollowUp,
             keepListening: meta.keepListening,
             wakeScore: active.wakeScore ?? null,
             captureMs,
@@ -469,7 +490,7 @@ export class VoiceSessionController {
             kind: meta.kind,
             transcript: file ? "[agy-direct-audio]" : result.text,
           },
-          `[Jarvis ${active.inFollowUp ? "FOLLOWUP" : "CMD"}] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms keep=${meta.keepListening} | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
+          `[Jarvis ${inFollowUp ? "FOLLOWUP" : "CMD"}] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms keep=${meta.keepListening} | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
         );
       }
     } finally {
@@ -575,23 +596,39 @@ export class VoiceSessionController {
       });
   }
 
+  private enqueueSteer(text: string) {
+    if (this.test) this.test.agy?.steer?.(text);
+    else this.bridge.steer(text);
+  }
+
+  private drainUnconsumedSteer(): string[] {
+    if (this.test) return this.test.agy?.drainUnconsumedSteering?.() ?? [];
+    return this.bridge.drainUnconsumedSteering();
+  }
+
   private async command(
     id: string,
     content: string,
     audioPath?: string,
     inFollowUp = false,
     remainingFollowUps = this.cfg.followUpMaxTurns,
-  ) {
+  ): Promise<{ kind: JarvisDecision["kind"]; agyMs: number; postMs: number; keepListening: boolean }> {
     this.commandsHandled++;
     const agyStart = Date.now();
-    const d = await this.send({
-      type: "COMMAND",
-      speakerId: id,
-      isOwner: isOwner(id, this.cfg),
-      inFollowUp,
-      content,
-      audioPath,
-    });
+    this.inFlightSpeakerId = id;
+    let d: JarvisDecision;
+    try {
+      d = await this.send({
+        type: "COMMAND",
+        speakerId: id,
+        isOwner: isOwner(id, this.cfg),
+        inFollowUp,
+        content,
+        audioPath,
+      });
+    } finally {
+      if (this.inFlightSpeakerId === id) this.inFlightSpeakerId = undefined;
+    }
     const agyMs = Date.now() - agyStart;
     let postMs = 0;
     const keepListening = Boolean(d.keepListening) && d.kind !== "noop";
@@ -635,8 +672,14 @@ export class VoiceSessionController {
       postMs = Date.now() - pStart;
     }
     const nextRemaining = inFollowUp ? remainingFollowUps - 1 : remainingFollowUps;
-    if (keepListening && nextRemaining > 0) this.armFollowUp(id, nextRemaining);
-    else this.clearFollowUp();
+    const unconsumed = this.drainUnconsumedSteer();
+    if (unconsumed.length > 0 && !this.closing && this.allowed(id) && nextRemaining > 0) {
+      this.background(this.command(id, unconsumed.join(" | "), undefined, true, nextRemaining));
+    } else if (keepListening && nextRemaining > 0) {
+      this.armFollowUp(id, nextRemaining);
+    } else {
+      this.clearFollowUp();
+    }
     return { kind: d.kind, agyMs, postMs, keepListening: keepListening && nextRemaining > 0 };
   }
 

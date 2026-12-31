@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import type { ProjectProfile } from "../config/projects.js";
 import { writeSessionPolicy, evaluateToolCall, type SessionPolicy } from "../guardrails/policy.js";
+import { enqueueSteering, drainSteering, clearSteering } from "../guardrails/steering.js";
 
 const execute = promisify(execFile);
 class Interrupted extends Error {}
@@ -81,12 +82,14 @@ export class AgyBridge {
   private pending?: {resolve:(d:JarvisDecision)=>void; reject:(e:Error)=>void};
   private readonly cwd: string;
   private readonly policyFile: string;
+  private readonly steeringFile: string;
   private readonly sessionFile: string;
   private readonly kb: string;
   private readonly binary: string;
   constructor(private opts:Options = {}) {
     this.cwd = path.resolve(opts.cwd ?? "runtime-workspace");
     this.policyFile = path.resolve(opts.policyFile ?? "runtime/session-policy.json");
+    this.steeringFile = path.join(path.dirname(this.policyFile), "steering-queue.jsonl");
     this.sessionFile = path.resolve(opts.sessionFile ?? "runtime/agy-session.json");
     this.kb = opts.kbPath ?? (opts.customArgs ? path.join(this.cwd,"kb") : "/home/eyas/Projects/kb");
     this.binary = opts.agyBinary ?? "/usr/bin/agy";
@@ -95,7 +98,15 @@ export class AgyBridge {
   private environment() {
     const { HOME, PATH, USER, LANG, XDG_RUNTIME_DIR, XDG_CONFIG_HOME, DBUS_SESSION_BUS_ADDRESS } = process.env;
     return { HOME, PATH, USER, LANG, XDG_RUNTIME_DIR, XDG_CONFIG_HOME, DBUS_SESSION_BUS_ADDRESS,
-      JARVIS_POLICY_PATH:this.policyFile };
+      JARVIS_POLICY_PATH:this.policyFile, JARVIS_STEERING_PATH:this.steeringFile };
+  }
+
+  steer(text: string) {
+    enqueueSteering(this.steeringFile, text);
+  }
+
+  drainUnconsumedSteering(): string[] {
+    return drainSteering(this.steeringFile);
   }
 
   async startSession(project:ProjectProfile) {
@@ -115,7 +126,7 @@ export class AgyBridge {
       if (this.pin?.compactPending) await this.manage("compact",this.pin.conversationId);
       if (this.pin?.project && this.pin.project !== project.slug) return this.rolloverSession("");
     }
-    this.revoke();
+    this.clearAllRuntime();
     this.launch();
   }
 
@@ -130,7 +141,7 @@ export class AgyBridge {
     if (this.child) return;
     const settings = path.join(this.cwd, "jarvis-settings.json");
     if (!this.opts.customArgs) {
-      for (const file of [settings,".agents/hooks.json",".agents/pre-tool-guard.mjs"])
+      for (const file of [settings,".agents/hooks.json",".agents/pre-tool-guard.mjs",".agents/pre-invocation-steer.mjs"])
         fs.accessSync(path.resolve(this.cwd,file),fs.constants.R_OK);
     }
     const args = this.opts.customArgs ?? ["-p","","--input-format","stream-json","--output-format","stream-json",
@@ -174,6 +185,11 @@ export class AgyBridge {
   private revoke() {
     fs.rmSync(this.policyFile,{force:true});
     fs.rmSync(this.policyFile+".used",{force:true});
+  }
+
+  private clearAllRuntime() {
+    this.revoke();
+    clearSteering(this.steeringFile);
   }
 
   private policy(turn:Turn, notePath?:string):SessionPolicy {
@@ -291,7 +307,7 @@ export class AgyBridge {
     this.oldId = this.pin?.conversationId;
     this.pin = undefined;
     this.summary = rollingSummary;
-    this.revoke();
+    this.clearAllRuntime();
     this.launch();
   }
 
@@ -330,7 +346,7 @@ export class AgyBridge {
         .catch(():JarvisDecision=>({kind:"noop",replyInChat:null}));
       return await this.saveNote(file,result);
     } finally {
-      this.revoke();
+      this.clearAllRuntime();
       await this.disconnect();
       if (this.pin) await this.manage("compact",this.pin.conversationId);
     }
