@@ -22,7 +22,7 @@ enum class SttProvider(val wireName: String) {
 
 @Serializable
 data class ProjectProfile(
-    val slug: String,
+    val slug: String = "",
     val domain: String = "university",
     val repoPath: String,
     val kbFiles: List<String> = emptyList(),
@@ -99,7 +99,12 @@ data class AppConfig(
 
         fun loadProjects(path: String): ProjectsManifest {
             val raw = Files.readString(Path.of(path))
-            return json.decodeFromString(ProjectsManifest.serializer(), raw)
+            val decoded = json.decodeFromString(ProjectsManifest.serializer(), raw)
+            return ProjectsManifest(
+                decoded.projects.mapValues { (key, profile) ->
+                    if (profile.slug.isBlank()) profile.copy(slug = key) else profile
+                },
+            )
         }
     }
 }
