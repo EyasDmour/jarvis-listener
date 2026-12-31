@@ -334,7 +334,7 @@ it("aborts a command if access is revoked before completion", async () => {
   });
   await ctrl.handleWakeTrigger("1");
   allowed = false;
-  await vi.advanceTimersByTimeAsync(1801);
+  await vi.advanceTimersByTimeAsync(2201);
   expect(abort).toHaveBeenCalledOnce();
   expect(end).not.toHaveBeenCalled();
   await ctrl.stop();
@@ -371,14 +371,14 @@ it("does not replay a fast command through the transcript fallback after a detec
     agy: { sendTurn },
   });
   await ctrl.handleWakeTrigger("1");
-  await vi.advanceTimersByTimeAsync(1801);
+  await vi.advanceTimersByTimeAsync(2201);
   await ctrl.handlePassiveFlush(tempWav(tone), "", [auth]);
   expect(postChat).toHaveBeenCalledOnce();
   expect(sendTurn.mock.calls.filter(([t]) => t.type === "COMMAND")).toHaveLength(1);
   await ctrl.stop();
 });
 
-it("trims pre-roll to ~40ms so prior wake-word audio does not leak and cuts at 800ms after speech", async () => {
+it("trims pre-roll to ~40ms so prior wake-word audio does not leak and cuts at 1300ms after speech", async () => {
   vi.useFakeTimers();
   const writePcm = vi.fn();
   const end = vi.fn(async () => ({
@@ -404,9 +404,9 @@ it("trims pre-roll to ~40ms so prior wake-word audio does not leak and cuts at 8
   ctrl.ingestPcm(auth, tone);
   const hiss = Buffer.alloc(640);
   for (let i = 0; i < hiss.length; i += 2) hiss.writeInt16LE(i % 4 === 0 ? 200 : -200, i);
-  await vi.advanceTimersByTimeAsync(400);
+  await vi.advanceTimersByTimeAsync(700);
   ctrl.ingestPcm(auth, hiss);
-  await vi.advanceTimersByTimeAsync(450); // total 850ms since speech -> must have cut already
+  await vi.advanceTimersByTimeAsync(650); // total 1350ms since speech -> must have cut already
   expect(end).toHaveBeenCalledOnce();
   await ctrl.stop();
 });
@@ -435,20 +435,20 @@ it("keeps capturing fast Parakeet follow-ups without wake word until Jarvis sets
   // Turn 1: wake-word initiated -> agy replies with keepListening: true
   await ctrl.handleWakeTrigger("1");
   ctrl.ingestPcm(auth, tone);
-  await vi.advanceTimersByTimeAsync(850);
+  await vi.advanceTimersByTimeAsync(1350);
   expect(sendTurn).toHaveBeenCalledTimes(1);
   expect(sendTurn.mock.calls[0][0]).toMatchObject({ type: "COMMAND", inFollowUp: false });
 
   // Turn 2: speaker talks again WITHOUT saying "Hey Jarvis" -> auto-captures via Parakeet
   ctrl.ingestPcm(auth, tone);
-  await vi.advanceTimersByTimeAsync(850);
+  await vi.advanceTimersByTimeAsync(1350);
   expect(sendTurn).toHaveBeenCalledTimes(2);
   expect(sendTurn.mock.calls[1][0]).toMatchObject({ type: "COMMAND", inFollowUp: true });
   expect(postChat).toHaveBeenCalledTimes(2);
 
   // Turn 3: keepListening was false -> speaking again does NOT trigger command capture
   ctrl.ingestPcm(auth, tone);
-  await vi.advanceTimersByTimeAsync(850);
+  await vi.advanceTimersByTimeAsync(1350);
   expect(sendTurn).toHaveBeenCalledTimes(2);
   await ctrl.stop();
 });
@@ -470,13 +470,13 @@ it("disarms follow-up listening after idle timeout with no speech", async () => 
 
   await ctrl.handleWakeTrigger("1");
   ctrl.ingestPcm(auth, tone);
-  await vi.advanceTimersByTimeAsync(850);
+  await vi.advanceTimersByTimeAsync(1350);
   expect(openCommandStream).toHaveBeenCalledTimes(1);
 
   // Wait past default 12s follow-up idle timeout without speaking
   await vi.advanceTimersByTimeAsync(12500);
   ctrl.ingestPcm(auth, tone);
-  await vi.advanceTimersByTimeAsync(850);
+  await vi.advanceTimersByTimeAsync(1350);
   expect(openCommandStream).toHaveBeenCalledTimes(1);
   await ctrl.stop();
 });
