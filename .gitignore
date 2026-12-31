@@ -1,0 +1,14 @@
+.env
+.env.*
+runtime/
+node_modules/
+dist/
+.venv/
+__pycache__/
+tmp/
+*.pcm
+*.wav
+*.ogg
+*.log
+# Local secrets written by `elevenlabs onboard`
+/.env
