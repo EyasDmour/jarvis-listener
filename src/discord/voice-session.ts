@@ -40,9 +40,16 @@ type Capture = {
   silence: NodeJS.Timeout;
   cap: NodeJS.Timeout;
   hasSpeech: boolean;
+  inFollowUp: boolean;
+  remainingFollowUps: number;
   triggeredAtMs: number;
   wakeScore?: number;
   captureEndedAtMs?: number;
+};
+type FollowUp = {
+  id: string;
+  remainingTurns: number;
+  idle: NodeJS.Timeout;
 };
 type Approval = NonNullable<JarvisDecision["pendingApproval"]> & { expiresAtMs: number };
 
@@ -110,6 +117,7 @@ export class VoiceSessionController {
   private connection?: VoiceConnection;
   private project?: ProjectProfile;
   private capture?: Capture;
+  private followUp?: FollowUp;
   private pending?: Approval;
   private fastRequests = new Map<string, number>();
   private timer?: NodeJS.Timeout;
@@ -288,7 +296,38 @@ export class VoiceSessionController {
         this.capture.hasSpeech = true;
         this.resetSilenceTimer(this.capture, this.cfg.commandSilenceMs);
       }
+    } else if (!this.capture && this.followUp?.id === id) {
+      if (!this.allowed(id)) {
+        this.clearFollowUp();
+        return;
+      }
+      if (frameRms(pcm) > SPEECH_RMS_THRESHOLD) {
+        const remaining = this.followUp.remainingTurns;
+        this.clearFollowUp();
+        this.startCommandCapture(id, undefined, true, remaining, pcm);
+      }
     } else if (speaker.hasJarvisAccess && this.allowed(id)) this.wake.feedSpeakerPcm(id, pcm);
+  }
+
+  private clearFollowUp() {
+    if (!this.followUp) return;
+    clearTimeout(this.followUp.idle);
+    this.followUp = undefined;
+  }
+
+  private armFollowUp(userId: string, remainingTurns: number) {
+    this.clearFollowUp();
+    if (this.closing || remainingTurns <= 0 || !this.allowed(userId)) return;
+    const idleMs = this.cfg.followUpIdleMs;
+    this.followUp = {
+      id: userId,
+      remainingTurns,
+      idle: setTimeout(() => {
+        this.followUp = undefined;
+        if (!this.test) console.log(`[Jarvis FOLLOWUP] idle timeout (${idleMs}ms) — disarmed`);
+      }, idleMs),
+    };
+    if (!this.test) console.log(`[Jarvis FOLLOWUP] armed (${idleMs}ms, remaining=${remainingTurns})`);
   }
 
   private resetSilenceTimer(active: Capture, ms: number) {
@@ -326,22 +365,44 @@ export class VoiceSessionController {
 
   async handleWakeTrigger(userId: string, wakeScore?: number) {
     if (this.closing || this.capture || !this.allowed(userId)) return;
+    this.clearFollowUp();
+    this.startCommandCapture(userId, wakeScore, false, this.cfg.followUpMaxTurns);
+  }
+
+  private startCommandCapture(
+    userId: string,
+    wakeScore: number | undefined,
+    inFollowUp: boolean,
+    remainingFollowUps: number,
+    initialFrame?: Buffer,
+  ) {
+    if (this.closing || this.capture || !this.allowed(userId)) return;
     const stream = this.test ? this.test.openCommandStream?.() : this.router.openCommandStream();
     if (!stream) return;
     this.mixer.setCommandIsolatedSpeaker(userId);
     const now = Date.now();
+    const hasInitialSpeech = !!initialFrame;
     this.capture = {
       id: userId,
       stream,
-      silence: setTimeout(() => this.finishCapture(), this.cfg.commandInitialSilenceMs),
+      silence: setTimeout(
+        () => this.finishCapture(),
+        hasInitialSpeech ? this.cfg.commandSilenceMs : this.cfg.commandInitialSilenceMs,
+      ),
       cap: setTimeout(() => this.finishCapture(), 30000),
-      hasSpeech: false,
+      hasSpeech: hasInitialSpeech,
+      inFollowUp,
+      remainingFollowUps,
       triggeredAtMs: now,
       wakeScore,
     };
-    if (this.cfg.commandPrerollMs > 0) {
-      const preRoll = this.mixer.getSpeakerPreRoll(userId, this.cfg.commandPrerollMs);
+    const preRollMs = inFollowUp ? Math.max(this.cfg.commandPrerollMs, 100) : this.cfg.commandPrerollMs;
+    if (preRollMs > 0) {
+      const preRoll = this.mixer.getSpeakerPreRoll(userId, preRollMs);
       if (preRoll.length > 0) stream.writePcm(preRoll);
+      else if (initialFrame) stream.writePcm(initialFrame);
+    } else if (initialFrame) {
+      stream.writePcm(initialFrame);
     }
   }
 
@@ -387,12 +448,16 @@ export class VoiceSessionController {
           active.id,
           file ? "Transcribe and answer the spoken request." : result.text,
           file,
+          active.inFollowUp,
+          active.remainingFollowUps,
         );
         const captureMs = (active.captureEndedAtMs ?? sttWaitStart) - active.triggeredAtMs;
         const totalAfterSilenceMs = Date.now() - (active.captureEndedAtMs ?? sttWaitStart);
         this.logMetric(
           {
-            lane: "command",
+            lane: active.inFollowUp ? "followup" : "command",
+            inFollowUp: active.inFollowUp,
+            keepListening: meta.keepListening,
             wakeScore: active.wakeScore ?? null,
             captureMs,
             sttProvider: result.provider,
@@ -404,7 +469,7 @@ export class VoiceSessionController {
             kind: meta.kind,
             transcript: file ? "[agy-direct-audio]" : result.text,
           },
-          `[Jarvis CMD] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
+          `[Jarvis ${active.inFollowUp ? "FOLLOWUP" : "CMD"}] capture=${captureMs}ms stt=${sttAfterSilenceMs}ms (${result.provider}) agy=${meta.agyMs}ms post=${meta.postMs}ms total=${totalAfterSilenceMs}ms keep=${meta.keepListening} | "${file ? "[audio]" : result.text}" -> ${meta.kind}`,
         );
       }
     } finally {
@@ -510,18 +575,26 @@ export class VoiceSessionController {
       });
   }
 
-  private async command(id: string, content: string, audioPath?: string) {
+  private async command(
+    id: string,
+    content: string,
+    audioPath?: string,
+    inFollowUp = false,
+    remainingFollowUps = this.cfg.followUpMaxTurns,
+  ) {
     this.commandsHandled++;
     const agyStart = Date.now();
     const d = await this.send({
       type: "COMMAND",
       speakerId: id,
       isOwner: isOwner(id, this.cfg),
+      inFollowUp,
       content,
       audioPath,
     });
     const agyMs = Date.now() - agyStart;
     let postMs = 0;
+    const keepListening = Boolean(d.keepListening) && d.kind !== "noop";
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
       const channels = this.project?.allowedDiscordChannels ?? this.test?.allowedDiscordChannels ?? [];
@@ -534,11 +607,18 @@ export class VoiceSessionController {
         const pStart = Date.now();
         await this.post("I couldn't authorize that action.");
         postMs = Date.now() - pStart;
-        return { kind: d.kind, agyMs, postMs };
+        this.clearFollowUp();
+        return { kind: d.kind, agyMs, postMs, keepListening: false };
       }
-      if (this.pending && this.pending.expiresAtMs > Date.now()) return { kind: d.kind, agyMs, postMs };
+      if (this.pending && this.pending.expiresAtMs > Date.now()) {
+        this.clearFollowUp();
+        return { kind: d.kind, agyMs, postMs, keepListening: false };
+      }
       const preview = JSON.stringify(action.args);
-      if (preview.length > 1500) return { kind: d.kind, agyMs, postMs };
+      if (preview.length > 1500) {
+        this.clearFollowUp();
+        return { kind: d.kind, agyMs, postMs, keepListening: false };
+      }
       const pStart = Date.now();
       await this.post(
         "Owner approval needed within two minutes for " +
@@ -554,7 +634,10 @@ export class VoiceSessionController {
       await this.post(d.replyInChat);
       postMs = Date.now() - pStart;
     }
-    return { kind: d.kind, agyMs, postMs };
+    const nextRemaining = inFollowUp ? remainingFollowUps - 1 : remainingFollowUps;
+    if (keepListening && nextRemaining > 0) this.armFollowUp(id, nextRemaining);
+    else this.clearFollowUp();
+    return { kind: d.kind, agyMs, postMs, keepListening: keepListening && nextRemaining > 0 };
   }
 
   async approvePendingAction(actorUserId: string) {
@@ -588,6 +671,7 @@ export class VoiceSessionController {
 
   private async shutdown(reason: string) {
     clearInterval(this.timer);
+    this.clearFollowUp();
     this.pending = undefined;
     const connection = this.connection;
     if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) connection.destroy();

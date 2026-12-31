@@ -101,3 +101,16 @@ it("does not forward rejected audio to another service on HTTP 400", async () =>
   await expect(router.transcribePassive("unused","")).rejects.toThrow(/400/);
   expect(p.transcribeFile).toHaveBeenCalledTimes(1);
 });
+
+it("does not abort voxtype while speaker is still streaming past timeoutMs before end()", async () => {
+  const provider = new VoxtypeProvider("voxtype-parakeet", "parakeet", {
+    binary: process.execPath,
+    extraArgs: ["-e", `process.stdin.resume(); process.stdin.on("end", () => process.stdout.write("long utterance ok\\n"));`],
+  });
+  const stream = provider.openPcmStream!({ timeoutMs: 80 });
+  stream.writePcm(Buffer.alloc(1600));
+  await new Promise((r) => setTimeout(r, 150));
+  stream.writePcm(Buffer.alloc(1600));
+  const res = await stream.end();
+  expect(res.text).toBe("long utterance ok");
+});

@@ -12,7 +12,7 @@ export class VoxtypeProvider implements SttProvider {
       this.options?.extraArgs ?? ["transcribe","--engine",this.engine,"--raw","--plain","-"]);
     let text = "", failed = false;
     const abort = () => { failed = true; child.kill("SIGKILL"); };
-    const timer = setTimeout(abort, timeoutMs);
+    let timer = setTimeout(abort, Math.max(45000, timeoutMs + 30000));
     child.stdout.setEncoding("utf8").on("data", chunk => { text += chunk; });
     child.stderr.resume();
     child.stdin.on("error", abort);
@@ -25,6 +25,8 @@ export class VoxtypeProvider implements SttProvider {
     return {
       writePcm(chunk) { if (!failed && child.stdin.writable) child.stdin.write(chunk); },
       async end() {
+        clearTimeout(timer);
+        timer = setTimeout(abort, timeoutMs);
         if (child.stdin.writable) child.stdin.end();
         const value = await result;
         if (!value || failed) throw Error("voxtype failed or timed out");
