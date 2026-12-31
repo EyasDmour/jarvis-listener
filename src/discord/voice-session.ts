@@ -711,7 +711,8 @@ export class VoiceSessionController {
     let postMs = 0;
     let ttsSynthMs = 0;
     if (d.interruptAudio) this.tts?.stopSpeaking();
-    const keepListening = d.kind !== "noop" && d.keepListening !== false;
+    const keepListening = false;
+    this.clearFollowUp();
     if (d.kind === "approval_needed") {
       const action = d.pendingApproval;
       const channels = this.project?.allowedDiscordChannels ?? this.test?.allowedDiscordChannels ?? [];

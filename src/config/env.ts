@@ -16,7 +16,7 @@ const envSchema = z.object({
   COMMAND_SILENCE_MS: z.coerce.number().int().min(200).max(5000).default(1300),
   COMMAND_SPEAKING_END_MS: z.coerce.number().int().min(100).max(2000).default(900),
   FOLLOWUP_IDLE_MS: z.coerce.number().int().min(2000).max(60000).default(5000),
-  FOLLOWUP_MAX_TURNS: z.coerce.number().int().min(0).max(20).default(6),
+  FOLLOWUP_MAX_TURNS: z.coerce.number().int().min(0).max(20).default(0),
   TTS_ENABLED: z.string().default("true").transform(v => !/^(?:false|0|off|no)$/i.test(v.trim())),
   ELEVENLABS_VOICE_ID: z.string().min(1).default("n7Wi4g1bhpw4Bs8HK5ph"),
   ELEVENLABS_TTS_MODEL: z.string().min(1).default("eleven_v3"),
